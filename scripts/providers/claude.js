@@ -1,0 +1,216 @@
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const readline = require('readline');
+const { extractText, collapse, appendUserText } = require('./shared');
+
+const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
+const EXCERPT_LEN = 220;
+const SCRATCHPAD_EXT = /\.(md|txt)$/i;
+const MAX_PREVIEW_BYTES = 200000;
+const BOILERPLATE_RE = /^<(command-name|local-command-stdout)>/;
+
+async function parseSession(filePath) {
+  const record = {
+    cwd: null,
+    gitBranch: null,
+    aiTitle: null,
+    firstMessage: '',
+    allUserText: '',
+    messageCount: 0,
+  };
+
+  const rl = readline.createInterface({
+    input: fs.createReadStream(filePath, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+
+  for await (const line of rl) {
+    if (!line) continue;
+    let d;
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!record.cwd && d.cwd) record.cwd = d.cwd;
+    if (d.gitBranch) record.gitBranch = d.gitBranch;
+    if (d.aiTitle) record.aiTitle = d.aiTitle;
+
+    if (!d.isMeta && (d.type === 'user' || d.type === 'assistant')) {
+      record.messageCount++;
+    }
+
+    if (!d.isMeta && !d.isSidechain && d.type === 'user' && d.message && d.message.role === 'user') {
+      const text = extractText(d.message.content).trim();
+      if (text && !BOILERPLATE_RE.test(text)) {
+        const collapsed = collapse(text, EXCERPT_LEN);
+        if (!record.firstMessage) record.firstMessage = collapsed;
+        record.allUserText = appendUserText(record.allUserText, collapsed);
+      }
+    }
+  }
+
+  return record;
+}
+
+async function scan(cache, nextCache) {
+  const records = [];
+
+  let projectDirs = [];
+  try {
+    projectDirs = fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  } catch {
+    return records;
+  }
+
+  for (const dirName of projectDirs) {
+    const dirPath = path.join(PROJECTS_DIR, dirName);
+    let files = [];
+    try {
+      files = fs.readdirSync(dirPath).filter((f) => f.endsWith('.jsonl'));
+    } catch {
+      continue;
+    }
+
+    for (const file of files) {
+      const filePath = path.join(dirPath, file);
+      const sessionId = file.slice(0, -'.jsonl'.length);
+      let stat;
+      try {
+        stat = fs.statSync(filePath);
+      } catch {
+        continue;
+      }
+
+      const cacheKey = `claude:${filePath}`;
+      const cached = cache[cacheKey];
+      let parsed;
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        parsed = cached.record;
+      } else {
+        parsed = await parseSession(filePath);
+      }
+      nextCache[cacheKey] = { mtimeMs: stat.mtimeMs, size: stat.size, record: parsed };
+
+      if (!parsed.cwd) continue; // no usable data
+
+      const pathExists = fs.existsSync(parsed.cwd);
+      let gitBranch = parsed.gitBranch;
+      if (gitBranch === 'HEAD' && pathExists && !fs.existsSync(path.join(parsed.cwd, '.git'))) {
+        // Claude Code records "HEAD" even for non-git folders; only trust it when a .git actually exists.
+        gitBranch = null;
+      }
+
+      records.push({
+        provider: 'claude',
+        sessionId,
+        cwd: parsed.cwd,
+        gitBranch,
+        aiTitle: parsed.aiTitle,
+        firstMessage: parsed.firstMessage,
+        allUserText: parsed.allUserText,
+        messageCount: parsed.messageCount,
+        mtimeMs: stat.mtimeMs,
+        pathExists,
+      });
+    }
+  }
+
+  return records;
+}
+
+function resumeArgs(record) {
+  return { command: 'claude', args: ['--resume', record.sessionId], cwd: record.cwd };
+}
+
+function orphanHint(record) {
+  return [
+    `New-Item -ItemType Directory -Force -Path "${record.cwd}"`,
+    `cd "${record.cwd}"`,
+    `claude --resume ${record.sessionId}`,
+    'Inside the session, run: /cd <path-to-where-you-actually-moved-it>',
+  ];
+}
+
+function encodePath(p) {
+  return p.replace(/[:\\]/g, '-');
+}
+
+// Lazy, uncached, full-file read (unlike parseSession's early-exit for firstMessage) -
+// only called once, on demand, when a session's confirm screen is opened.
+async function lastMessage(record) {
+  const filePath = path.join(PROJECTS_DIR, encodePath(record.cwd), `${record.sessionId}.jsonl`);
+  let rl;
+  try {
+    rl = readline.createInterface({ input: fs.createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
+  } catch {
+    return '';
+  }
+
+  let result = '';
+  for await (const line of rl) {
+    if (!line) continue;
+    let d;
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!d.isMeta && !d.isSidechain && d.type === 'user' && d.message && d.message.role === 'user') {
+      const text = extractText(d.message.content).trim();
+      if (text && !/^<command-name>/.test(text)) result = collapse(text, EXCERPT_LEN);
+    }
+  }
+  return result;
+}
+
+function scratchpadDir(record) {
+  return path.join(os.tmpdir(), 'claude', encodePath(record.cwd), record.sessionId, 'scratchpad');
+}
+
+function listScratchpad(record) {
+  const dir = scratchpadDir(record);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null; // no scratchpad for this session
+  }
+
+  return entries
+    .filter((e) => e.isFile() && SCRATCHPAD_EXT.test(e.name))
+    .map((e) => {
+      const filePath = path.join(dir, e.name);
+      let size = 0;
+      let preview = '';
+      try {
+        size = fs.statSync(filePath).size;
+        if (size > 0 && size < MAX_PREVIEW_BYTES) {
+          const content = fs.readFileSync(filePath, 'utf8');
+          const firstLine = content.split('\n').find((l) => l.trim());
+          if (firstLine) preview = collapse(firstLine, 80);
+        }
+      } catch {
+        // unreadable file - skip preview, keep the listing entry
+      }
+      return { name: e.name, path: filePath, size, preview };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+module.exports = {
+  id: 'claude',
+  label: 'Claude Code',
+  tag: 'CC',
+  glyph: '✻',
+  scan,
+  resumeArgs,
+  orphanHint,
+  listScratchpad,
+  lastMessage,
+};

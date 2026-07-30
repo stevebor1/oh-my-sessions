@@ -4,6 +4,8 @@ A terminal session finder/resumer for AI coding CLIs. Scans each tool's local se
 storage, lets you fuzzy-search across every prompt in every session (not just the
 title or first message), and resumes directly from an interactive picker.
 
+If this is useful to you, consider [buying me a coffee](https://www.buymeacoffee.com/stevebor1).
+
 ## Providers
 
 | Provider | Storage | Resume |
@@ -12,18 +14,72 @@ title or first message), and resumes directly from an interactive picker.
 | Grok Build | `~/.grok/sessions` | `grok --resume <id> --cwd <path>` |
 | OpenCode | `~/.local/share/opencode/storage` | search only - resume invocation not yet confirmed |
 
+## Requirements
+
+- Windows with PowerShell (uses `$PROFILE`, and `wt.exe` for the "open in a new
+  terminal" action - that part degrades to a plain PowerShell window if Windows
+  Terminal isn't installed)
+- [Node.js](https://nodejs.org/) 18+ on `PATH` (no other dependencies - the whole
+  tool is built on Node's standard library)
+- Any combination of Claude Code, Grok Build, or OpenCode actually installed and
+  used - a provider with no session history simply won't appear
+
 ## Setup
 
-1. Clone this repo, e.g. to `~/source/oh-my-sessions`.
-2. Add a PowerShell function to your `$PROFILE` pointing at `scripts/picker.js`:
+### Option A: npm (recommended)
+
+```powershell
+npm install -g oh-my-sessions
+```
+
+This puts an `oh-my-sessions` command directly on `PATH` - no `$PROFILE` editing
+needed. Open a new terminal and run `oh-my-sessions`.
+
+(Prefer a shorter name? Add a one-line alias to `$PROFILE`:
+`function sessions { oh-my-sessions @args }`.)
+
+### Option B: from source
+
+1. Clone this repo:
+
+   ```powershell
+   git clone https://github.com/stevebor1/oh-my-sessions.git "$HOME\source\oh-my-sessions"
+   ```
+
+2. Find your PowerShell profile path (creates the file if it doesn't exist yet):
+
+   ```powershell
+   if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force }
+   notepad $PROFILE
+   ```
+
+3. Add this function, with the path adjusted to wherever you cloned the repo:
 
    ```powershell
    function sessions {
-       node "C:\path\to\oh-my-sessions\scripts\picker.js" @args
+       node "$HOME\source\oh-my-sessions\scripts\picker.js" @args
    }
    ```
 
-3. Open a new terminal and run `sessions`.
+4. Save, then **open a new terminal window** - profile changes only apply to new
+   sessions, not the one you edited it from.
+5. Run `sessions`. You should see a list of recent sessions from whichever
+   providers you have installed. If the list is empty, check the paths in the
+   table above actually exist on your machine.
+
+### Troubleshooting
+
+- **Command not recognized** - if installed via npm, confirm npm's global bin
+  directory is on `PATH` (`npm config get prefix`); if running from source, the
+  new terminal likely didn't pick up `$PROFILE`, or the function wasn't saved -
+  run `notepad $PROFILE` again to check its contents.
+- **Garbled characters instead of glyphs (`✻`/`◈`/`■`)** - your terminal isn't
+  rendering UTF-8 correctly. Works reliably in Windows Terminal; legacy
+  `cmd.exe`/`conhost` can mis-render Unicode.
+- **First run feels slow** - the initial scan reads every session's full
+  transcript to build a search index and caches the result (`.cache/index.json`,
+  gitignored). Subsequent runs only re-read files that changed, and are near
+  instant.
 
 ## Usage
 

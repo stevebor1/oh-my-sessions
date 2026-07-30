@@ -1,0 +1,32 @@
+{
+  "name": "oh-my-sessions",
+  "version": "1.0.0",
+  "description": "Terminal session finder/resumer for Claude Code, Grok Build, and OpenCode",
+  "bin": {
+    "oh-my-sessions": "scripts/picker.js"
+  },
+  "files": [
+    "scripts/"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "author": "stevebor1 <things@borgelt.xyz>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stevebor1/oh-my-sessions.git"
+  },
+  "homepage": "https://github.com/stevebor1/oh-my-sessions",
+  "bugs": {
+    "url": "https://github.com/stevebor1/oh-my-sessions/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "grok",
+    "opencode",
+    "cli",
+    "session-manager",
+    "terminal-picker"
+  ]
+}

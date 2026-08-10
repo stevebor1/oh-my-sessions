@@ -200,6 +200,39 @@ async function lastMessage(record) {
   return texts.length ? trimForDisplay(texts[texts.length - 1]) : '';
 }
 
+// Lazy, uncached, full-file read - both sides of the conversation this time (not just
+// user prompts), for the confirm screen's "view full conversation" action.
+async function fullConversation(record) {
+  const filePath = path.join(PROJECTS_DIR, encodePath(record.cwd), `${record.sessionId}.jsonl`);
+  const turns = [];
+  let rl;
+  try {
+    rl = readline.createInterface({ input: fs.createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
+  } catch {
+    return turns;
+  }
+  for await (const line of rl) {
+    if (!line) continue;
+    let d;
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (d.isMeta || d.isSidechain || !d.message) continue;
+    if (d.message.role === 'user') {
+      const text = extractText(d.message.content).trim();
+      if (!text || BOILERPLATE_RE.test(text)) continue;
+      turns.push({ role: 'user', text: trimForDisplay(text) });
+    } else if (d.message.role === 'assistant') {
+      const text = extractText(d.message.content).trim();
+      if (!text) continue; // pure tool-call turns have no text content - skip, not a conversational turn
+      turns.push({ role: 'assistant', text: trimForDisplay(text) });
+    }
+  }
+  return turns;
+}
+
 function scratchpadDir(record) {
   return path.join(os.tmpdir(), 'claude', encodePath(record.cwd), record.sessionId, 'scratchpad');
 }
@@ -245,4 +278,5 @@ module.exports = {
   listScratchpad,
   firstMessage,
   lastMessage,
+  fullConversation,
 };

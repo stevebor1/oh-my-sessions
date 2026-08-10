@@ -164,6 +164,51 @@ function lastMessage(record) {
   return texts.length ? trimForDisplay(texts[texts.length - 1]) : '';
 }
 
+// Both sides of the conversation this time (extractUserTexts only ever reads user
+// messages), so this walks the message directory itself rather than reusing it.
+function fullConversation(record) {
+  const msgDir = path.join(MESSAGE_DIR, record.sessionId);
+  const turns = [];
+  let files;
+  try {
+    files = fs.readdirSync(msgDir).filter((f) => f.endsWith('.json')).sort();
+  } catch {
+    return turns;
+  }
+
+  for (const file of files) {
+    let msg;
+    try {
+      msg = JSON.parse(fs.readFileSync(path.join(msgDir, file), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+
+    const partDir = path.join(PART_DIR, msg.id);
+    let partFiles;
+    try {
+      partFiles = fs.readdirSync(partDir).filter((f) => f.endsWith('.json')).sort();
+    } catch {
+      continue;
+    }
+
+    const textParts = [];
+    for (const partFile of partFiles) {
+      let part;
+      try {
+        part = JSON.parse(fs.readFileSync(path.join(partDir, partFile), 'utf8'));
+      } catch {
+        continue;
+      }
+      if (part.type === 'text' && part.text && part.text.trim()) textParts.push(part.text.trim());
+    }
+    if (textParts.length) turns.push({ role: msg.role, text: trimForDisplay(textParts.join('\n\n')) });
+  }
+
+  return turns;
+}
+
 module.exports = {
   id: 'opencode',
   label: 'OpenCode',
@@ -173,4 +218,5 @@ module.exports = {
   resumeArgs,
   firstMessage,
   lastMessage,
+  fullConversation,
 };

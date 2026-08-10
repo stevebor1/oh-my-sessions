@@ -72,6 +72,14 @@ async function firstMessageFor(record) {
   return provider.firstMessage(record);
 }
 
+// Every turn (both user and assistant) in the session, oldest to newest - fetched
+// lazily and only for one record at a time, same as firstMessage/lastMessage above.
+async function fullConversationFor(record) {
+  const provider = providerFor(record);
+  if (!provider || !provider.fullConversation) return [];
+  return provider.fullConversation(record);
+}
+
 // Two search tiers, both built from fields already sitting in memory from the scan
 // cache - neither does any file I/O, so "fast" vs "expanded" is about match precision,
 // not speed. Fast: title (plus any earlier titles this session has carried - see
@@ -149,6 +157,7 @@ module.exports = {
   listScratchpad,
   lastMessageFor,
   firstMessageFor,
+  fullConversationFor,
   formatSize,
   resumeArgsFor,
   orphanHintFor,

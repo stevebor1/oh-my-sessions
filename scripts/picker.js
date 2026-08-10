@@ -19,6 +19,7 @@ const {
   orphanHintFor,
   firstMessageFor,
   lastMessageFor,
+  fullConversationFor,
   providerLabel,
   providerGlyph,
 } = require('./lib');
@@ -47,6 +48,7 @@ function buildConfirmItems(state) {
     items.push({ type: 'action', action: '1', label: 'Resume in this terminal' });
     items.push({ type: 'action', action: '2', label: 'Open in a new terminal' });
   }
+  items.push({ type: 'action', action: '3', label: 'View full conversation' });
   return items;
 }
 
@@ -88,15 +90,18 @@ function colorize(text, color) {
   return `${color}${text}${FG_RESET}`;
 }
 
-// The message text reaching here is already flattened to a single line and capped at
-// ~220 chars by collapse() in lib.js's shared module - so multi-paragraph/code-block
-// structure is already gone by the time it's extracted. Inline styling (bold/italic/
-// code) survives that flattening fine, so that's what this formats - not a full
-// markdown renderer. Uses attribute-specific resets (22/23, not a blanket 0) so this
-// stays safe to nest inside a reverse-video-wrapped line elsewhere, matching FG_RESET's
-// approach above.
-const MD_INLINE_RE = /\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|\*([^*]+)\*|_([^_]+)_/g;
+// Originally only ever saw ~220-char flattened single-line excerpts (collapse() in
+// lib.js's shared module), where multi-paragraph/code-block structure was already gone.
+// Now also used on full, unflattened conversation turns, which regularly contain real
+// code - so the emphasis markers below require non-word flanking (CommonMark's flanking
+// rule, simplified), otherwise "_" in snake_case_identifiers or "__init__" gets misread
+// as italic/bold. Still not a full markdown renderer - no nested emphasis, no lists.
+// Uses attribute-specific resets (22/23, not a blanket 0) so this stays safe to nest
+// inside a reverse-video-wrapped line elsewhere, matching FG_RESET's approach above.
+const MD_INLINE_RE =
+  /(?<!\w)\*\*(\S(?:[^*]*\S)?)\*\*(?!\w)|(?<!\w)__(\S(?:[^_]*\S)?)__(?!\w)|`([^`]+)`|(?<!\w)\*(\S(?:[^*]*\S)?)\*(?!\w)|(?<!\w)_(\S(?:[^_]*\S)?)_(?!\w)/g;
 const CODE_COLOR = '\x1b[38;2;100;200;220m';
+const CODE_FENCE_RE = /```[\s\S]*?```/g;
 
 function formatInlineMarkdown(text) {
   if (!text) return '';
@@ -114,6 +119,24 @@ function formatInlineMarkdown(text) {
     lastIndex = MD_INLINE_RE.lastIndex;
   }
   if (lastIndex < text.length) result += text.slice(lastIndex);
+  return result;
+}
+
+// Fenced code blocks are exactly where naked underscores/asterisks are common as real
+// code syntax, not emphasis - so they're rendered literally (in code color) and never
+// handed to formatInlineMarkdown. Everything outside a fence still gets inline styling.
+function formatMarkdown(text) {
+  if (!text) return '';
+  let result = '';
+  let lastIndex = 0;
+  let match;
+  CODE_FENCE_RE.lastIndex = 0;
+  while ((match = CODE_FENCE_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) result += formatInlineMarkdown(text.slice(lastIndex, match.index));
+    result += colorize(match[0], CODE_COLOR);
+    lastIndex = CODE_FENCE_RE.lastIndex;
+  }
+  if (lastIndex < text.length) result += formatInlineMarkdown(text.slice(lastIndex));
   return result;
 }
 
@@ -209,14 +232,14 @@ function renderConfirm(state) {
   const displayFirst = state.firstMessage !== null ? state.firstMessage : record.firstMessage;
   if (displayFirst) {
     console.log('');
-    console.log(`  First message: ${formatInlineMarkdown(displayFirst)}`);
+    console.log(`  First message: ${formatMarkdown(displayFirst)}`);
   }
   if (state.lastMessage === null) {
     console.log('  ...');
     console.log('  Last message:  (loading...)');
   } else if (state.lastMessage && state.lastMessage !== displayFirst) {
     console.log('  ...');
-    console.log(`  Last message:  ${formatInlineMarkdown(state.lastMessage)}`);
+    console.log(`  Last message:  ${formatMarkdown(state.lastMessage)}`);
   }
   console.log('');
 
@@ -268,6 +291,84 @@ function renderConfirm(state) {
 
   console.log('');
   console.log('  ↑/↓ move, Enter/→ select, Esc/← back to list');
+}
+
+const CONVERSATION_PAGE_JUMP = 5;
+const CONVERSATION_RESERVED_ROWS = 8; // header + path + search line + blank + trailing footer lines
+
+async function enterConversationMode(state, record) {
+  state.mode = 'conversation';
+  state.conversationRecord = record;
+  state.conversationTurns = null;
+  state.conversationFilter = '';
+  state.conversationScroll = 0;
+  renderConversation(state);
+
+  const turns = await fullConversationFor(record);
+  // Guard against a stale async result landing after the user already navigated away.
+  if (state.conversationRecord === record && state.mode === 'conversation') {
+    // Stamp each turn with its position in the unfiltered conversation up front, so the
+    // "[N/total]" label stays correct against the full conversation even once a search
+    // term narrows what's actually rendered.
+    state.conversationTurns = turns.map((turn, i) => ({ ...turn, index: i }));
+    renderConversation(state);
+  }
+}
+
+function visibleConversationTurns(state) {
+  const filterLower = state.conversationFilter.trim().toLowerCase();
+  if (!filterLower) return state.conversationTurns;
+  return state.conversationTurns.filter((turn) => turn.text.toLowerCase().includes(filterLower));
+}
+
+function renderConversation(state) {
+  const record = state.conversationRecord;
+  process.stdout.write('\x1b[2J\x1b[H');
+  console.log(`Full conversation - ${providerLabel(record.provider)}`);
+  console.log(`  ${record.cwd}`);
+  console.log(`> ${state.conversationFilter}█`);
+  console.log('');
+
+  if (state.conversationTurns === null) {
+    console.log('  Loading full conversation...');
+  } else {
+    const visible = visibleConversationTurns(state);
+    const total = state.conversationTurns.length;
+
+    if (!visible.length) {
+      console.log(state.conversationFilter ? '  (no turns match)' : '  (no conversation turns found)');
+    } else {
+      state.conversationScroll = Math.min(state.conversationScroll, visible.length - 1);
+
+      const rows = process.stdout.rows || 30;
+      const budget = Math.max(5, rows - CONVERSATION_RESERVED_ROWS);
+      const assistantLabel = providerLabel(record.provider);
+      const assistantColor = PROVIDER_COLORS[record.provider] || '';
+
+      let used = 0;
+      let shown = 0;
+      for (let i = state.conversationScroll; i < visible.length; i++) {
+        const turn = visible[i];
+        const formatted = formatMarkdown(turn.text);
+        const lineCount = 2 + formatted.split('\n').length; // speaker line + blank separator + body lines
+        if (shown > 0 && used + lineCount > budget) break;
+        used += lineCount;
+        shown++;
+
+        const speaker = turn.role === 'user' ? 'You' : assistantLabel;
+        const speakerLine = `[${turn.index + 1}/${total}] ${speaker}`;
+        console.log(turn.role === 'user' ? `\x1b[1m${speakerLine}\x1b[22m` : colorize(speakerLine, assistantColor));
+        console.log(formatted);
+        console.log('');
+      }
+
+      const remaining = visible.length - (state.conversationScroll + shown);
+      if (remaining > 0) console.log(`  ... ${remaining} more turn(s) below (↓/PageDown) ...`);
+    }
+  }
+
+  console.log('');
+  console.log('↑/↓ scroll  PageUp/PageDown jump  type to search  Esc/← back to session');
 }
 
 function renderView(state) {
@@ -456,6 +557,8 @@ function activateConfirmItem(state, item) {
     state.mode = 'list';
     state.statusMessage = `Opened a new terminal for: ${record.cwd}`;
     render(state);
+  } else if (item.action === '3') {
+    enterConversationMode(state, record);
   }
 }
 
@@ -483,9 +586,59 @@ function handleConfirmKey(state, key, str) {
     activateConfirmItem(state, state.confirmItems[state.confirmIndex]);
     return;
   }
-  if (str === '1' || str === '2') {
+  if (str === '1' || str === '2' || str === '3') {
     const item = state.confirmItems.find((it) => it.type === 'action' && it.action === str);
     if (item) activateConfirmItem(state, item);
+  }
+}
+
+function handleConversationKey(state, key, str) {
+  if (key.name === 'escape') {
+    if (state.conversationFilter) {
+      state.conversationFilter = '';
+      state.conversationScroll = 0;
+      renderConversation(state);
+      return;
+    }
+    state.mode = 'confirm';
+    renderConfirm(state);
+    return;
+  }
+  if (key.name === 'left') {
+    state.mode = 'confirm';
+    renderConfirm(state);
+    return;
+  }
+  if (key.name === 'up') {
+    state.conversationScroll = Math.max(0, state.conversationScroll - 1);
+    renderConversation(state);
+    return;
+  }
+  if (key.name === 'down') {
+    state.conversationScroll += 1;
+    renderConversation(state);
+    return;
+  }
+  if (key.name === 'pageup') {
+    state.conversationScroll = Math.max(0, state.conversationScroll - CONVERSATION_PAGE_JUMP);
+    renderConversation(state);
+    return;
+  }
+  if (key.name === 'pagedown') {
+    state.conversationScroll += CONVERSATION_PAGE_JUMP;
+    renderConversation(state);
+    return;
+  }
+  if (key.name === 'backspace') {
+    state.conversationFilter = state.conversationFilter.slice(0, -1);
+    state.conversationScroll = 0;
+    renderConversation(state);
+    return;
+  }
+  if (str && str.length === 1 && !key.ctrl && !key.meta) {
+    state.conversationFilter += str;
+    state.conversationScroll = 0;
+    renderConversation(state);
   }
 }
 
@@ -525,6 +678,10 @@ async function runPicker() {
     confirmIndex: 0,
     lastMessage: null,
     viewFile: null,
+    conversationRecord: null,
+    conversationTurns: null,
+    conversationFilter: '',
+    conversationScroll: 0,
     statusMessage: null,
   };
 
@@ -544,6 +701,8 @@ async function runPicker() {
       handleConfirmKey(state, key || {}, str);
     } else if (state.mode === 'view') {
       handleViewKey(state, key || {});
+    } else if (state.mode === 'conversation') {
+      handleConversationKey(state, key || {}, str);
     } else {
       handleListKey(state, records, key || {}, str);
     }

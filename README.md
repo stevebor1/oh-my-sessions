@@ -83,18 +83,27 @@ needed. Open a new terminal and run `oh-my-sessions`.
 
 ## Usage
 
-- Type to fuzzy-filter (matches path, every user prompt, title, and provider name)
+- Type to fuzzy-filter (matches path, title - including titles a session has since been
+  renamed away from - and, depending on search mode, either the first message plus a
+  depth-adjustable window of recent messages, or every prompt in the session)
 - `↑`/`↓` move, `Enter` select
 - `→` filters the list to the highlighted session's path; press again to select
 - `←` / `Esc` back out a level
 - `Tab` cycles sort mode: recency → path → message count
-- On the confirm screen: resume in this terminal, open in a new terminal, or browse
-  the session's scratchpad (`.md`/`.txt` files only)
+- `Ctrl+F` toggles search mode between fast (title + recent messages) and expanded
+  (every prompt in the session); `Ctrl+↑`/`Ctrl+↓` adjusts how many recent messages
+  "fast" mode considers
+- On the confirm screen: resume in this terminal, open in a new terminal, view the full
+  conversation, or browse the session's scratchpad (`.md`/`.txt` files only)
+- Inside the full conversation view: `↑`/`↓` scroll one turn, `PageUp`/`PageDown` jump
+  five, type to search within the conversation (hides non-matching turns), `Esc`/`←`
+  back out
 
 ## Architecture
 
-- `scripts/providers/*.js` - one adapter per CLI tool, each exporting `{ id, label,
-  tag, glyph, scan, resumeArgs, orphanHint?, listScratchpad?, lastMessage? }`
+- `scripts/providers/*.js` - one adapter per CLI tool, each exporting `{ id, label, tag,
+  glyph, scan, resumeArgs, orphanHint?, listScratchpad?, firstMessage?, lastMessage?,
+  fullConversation? }`
 - `scripts/lib.js` - aggregates every provider's `scan()`, handles search/sort/caching
 - `scripts/picker.js` - the interactive terminal UI
 

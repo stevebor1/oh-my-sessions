@@ -161,6 +161,42 @@ async function lastMessage(record) {
   return texts.length ? trimForDisplay(texts[texts.length - 1]) : '';
 }
 
+// Lazy, uncached, full-file read - both sides of the conversation this time. Assistant
+// entries store their reply as a plain string in `content` (unlike the user's array-of-
+// blocks shape) - extractText already handles both, so no separate parsing needed.
+// Assistant turns that were pure tool calls have empty content and are skipped.
+async function fullConversation(record) {
+  const chatHistoryPath = path.join(SESSIONS_DIR, encodeURIComponent(record.cwd), record.sessionId, 'chat_history.jsonl');
+  const turns = [];
+  let rl;
+  try {
+    rl = readline.createInterface({
+      input: fs.createReadStream(chatHistoryPath, { encoding: 'utf8' }),
+      crlfDelay: Infinity,
+    });
+  } catch {
+    return turns;
+  }
+  for await (const line of rl) {
+    if (!line) continue;
+    let d;
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (d.type === 'user') {
+      const text = extractText(d.content).trim();
+      const match = text.match(USER_QUERY_RE);
+      if (match && match[1].trim()) turns.push({ role: 'user', text: trimForDisplay(match[1].trim()) });
+    } else if (d.type === 'assistant') {
+      const text = extractText(d.content).trim();
+      if (text) turns.push({ role: 'assistant', text: trimForDisplay(text) });
+    }
+  }
+  return turns;
+}
+
 module.exports = {
   id: 'grok',
   label: 'Grok Build',
@@ -171,4 +207,5 @@ module.exports = {
   orphanHint,
   firstMessage,
   lastMessage,
+  fullConversation,
 };

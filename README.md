@@ -96,8 +96,9 @@ needed. Open a new terminal and run `oh-my-sessions`.
 - On the confirm screen: resume in this terminal, open in a new terminal, view the full
   conversation, or browse the session's scratchpad (`.md`/`.txt` files only)
 - Inside the full conversation view: `↑`/`↓` scroll one turn, `PageUp`/`PageDown` jump
-  five, type to search within the conversation (hides non-matching turns), `Esc`/`←`
-  back out
+  five, type to search within the conversation (hides non-matching turns and highlights
+  the match in each one shown), `Esc`/`←` back out. A single turn too long for one
+  screen is truncated with a marker - see your terminal's scrollback for the rest.
 
 ## Architecture
 

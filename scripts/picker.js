@@ -321,6 +321,36 @@ function visibleConversationTurns(state) {
   return state.conversationTurns.filter((turn) => turn.text.toLowerCase().includes(filterLower));
 }
 
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const HIGHLIGHT_ON = '\x1b[7m'; // reverse video - stands out regardless of the surrounding color/bold/italic state
+const HIGHLIGHT_OFF = '\x1b[27m'; // reverse-video-off specifically, not a blanket reset
+
+function visibleLength(str) {
+  return str.replace(ANSI_RE, '').length;
+}
+
+// Real terminal rows a formatted (already-ANSI-styled) block will occupy, accounting
+// for column-width wrapping - the previous version just counted '\n's, which wildly
+// undercounted long paragraphs and pushed the header (including the search box) off
+// the top of the screen before the scroll budget realized it had run out.
+function wrappedRowCount(formatted, cols) {
+  return formatted.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(visibleLength(line) / cols)), 0);
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Applied after formatMarkdown, so this operates on text that may already contain ANSI
+// codes from bold/italic/code styling - reverse video composes fine on top of those
+// (it's a separate SGR attribute), it just won't find a match that a markdown span
+// happens to split in the middle of.
+function highlightMatches(formatted, filterTerm) {
+  if (!filterTerm) return formatted;
+  const re = new RegExp(escapeRegExp(filterTerm), 'gi');
+  return formatted.replace(re, (m) => `${HIGHLIGHT_ON}${m}${HIGHLIGHT_OFF}`);
+}
+
 function renderConversation(state) {
   const record = state.conversationRecord;
   process.stdout.write('\x1b[2J\x1b[H');
@@ -332,34 +362,66 @@ function renderConversation(state) {
   if (state.conversationTurns === null) {
     console.log('  Loading full conversation...');
   } else {
+    const filterTerm = state.conversationFilter.trim();
     const visible = visibleConversationTurns(state);
     const total = state.conversationTurns.length;
 
     if (!visible.length) {
-      console.log(state.conversationFilter ? '  (no turns match)' : '  (no conversation turns found)');
+      console.log(filterTerm ? '  (no turns match)' : '  (no conversation turns found)');
     } else {
       state.conversationScroll = Math.min(state.conversationScroll, visible.length - 1);
 
+      const cols = process.stdout.columns || 100;
       const rows = process.stdout.rows || 30;
       const budget = Math.max(5, rows - CONVERSATION_RESERVED_ROWS);
       const assistantLabel = providerLabel(record.provider);
       const assistantColor = PROVIDER_COLORS[record.provider] || '';
 
+      // Hard-capped at `budget` total rows, even for the very first turn on this page -
+      // a single turn longer than the screen gets truncated (with a marker) rather than
+      // printed in full, since letting it overflow unconditionally is exactly what was
+      // pushing the header/search box off the top of the visible screen.
       let used = 0;
       let shown = 0;
       for (let i = state.conversationScroll; i < visible.length; i++) {
         const turn = visible[i];
-        const formatted = formatMarkdown(turn.text);
-        const lineCount = 2 + formatted.split('\n').length; // speaker line + blank separator + body lines
-        if (shown > 0 && used + lineCount > budget) break;
-        used += lineCount;
-        shown++;
+        const remainingBudget = budget - used - 2; // reserve speaker line + blank separator
+        if (remainingBudget <= 0) break;
 
         const speaker = turn.role === 'user' ? 'You' : assistantLabel;
         const speakerLine = `[${turn.index + 1}/${total}] ${speaker}`;
+        const formatted = highlightMatches(formatMarkdown(turn.text), filterTerm);
+        const bodyLines = formatted.split('\n');
+
+        let printedLines = [];
+        let rowsUsed = 0;
+        let truncated = false;
+        for (const line of bodyLines) {
+          const lineRows = Math.max(1, Math.ceil(visibleLength(line) / cols));
+          if (rowsUsed + lineRows > remainingBudget) {
+            truncated = true;
+            break;
+          }
+          printedLines.push(line);
+          rowsUsed += lineRows;
+        }
+        if (!printedLines.length) {
+          // Not even one line fits - show it anyway rather than a blank turn; it'll
+          // overflow the budget by itself, but this only happens for the very first
+          // turn on a page (an empty page would be worse than a one-line overshoot).
+          printedLines = [bodyLines[0]];
+          rowsUsed = Math.max(1, Math.ceil(visibleLength(bodyLines[0]) / cols));
+          truncated = bodyLines.length > 1;
+        }
+
+        used += 2 + rowsUsed;
+        shown++;
         console.log(turn.role === 'user' ? `\x1b[1m${speakerLine}\x1b[22m` : colorize(speakerLine, assistantColor));
-        console.log(formatted);
+        console.log(printedLines.join('\n'));
+        if (truncated) console.log('  ... (turn continues - too long for one screen, see terminal scrollback for the rest)');
         console.log('');
+
+        if (truncated) break;
       }
 
       const remaining = visible.length - (state.conversationScroll + shown);

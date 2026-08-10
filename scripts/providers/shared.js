@@ -5,7 +5,7 @@ const path = require('path');
 
 const CACHE_DIR = path.join(__dirname, '..', '..', '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'index.json');
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 6;
 const MAX_USER_TEXT_LEN = 8000;
 // Upper bound on how many trailing messages a record keeps for the fast-search "recent
 // history" window - the picker's adjustable depth is clamped to this. Bounds cache size

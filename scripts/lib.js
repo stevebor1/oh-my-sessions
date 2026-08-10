@@ -74,15 +74,18 @@ async function firstMessageFor(record) {
 
 // Two search tiers, both built from fields already sitting in memory from the scan
 // cache - neither does any file I/O, so "fast" vs "expanded" is about match precision,
-// not speed. Fast: title + first message + a depth-adjustable window of the most
-// recent messages. Expanded: title + every user prompt in the session (allUserText
+// not speed. Fast: title (plus any earlier titles this session has carried - see
+// aiTitleHistory in claude.js) + first message + a depth-adjustable window of the most
+// recent messages. Expanded: title(s) + every user prompt in the session (allUserText
 // already covers first/recent messages too, so it's a strict superset).
 function scoreRecord(record, tokens, { expanded = false, depth = DEFAULT_SEARCH_DEPTH } = {}) {
   const conversationFields = expanded
     ? [record.allUserText]
     : [record.firstMessage, (record.recentUserTexts || []).slice(-depth).join(' • ')];
 
-  const haystack = [record.cwd, ...conversationFields, record.aiTitle, record.gitBranch, providerLabel(record.provider)]
+  const titleFields = [record.aiTitle, ...(record.aiTitleHistory || [])];
+
+  const haystack = [record.cwd, ...conversationFields, ...titleFields, record.gitBranch, providerLabel(record.provider)]
     .filter(Boolean)
     .join(' • ')
     .toLowerCase();

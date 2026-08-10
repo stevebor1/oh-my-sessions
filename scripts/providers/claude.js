@@ -27,6 +27,11 @@ async function parseSession(filePath) {
     cwd: null,
     gitBranch: null,
     aiTitle: null,
+    // Every distinct title this session has carried, oldest to newest - Claude Code
+    // re-emits an ai-title event as a conversation evolves, and the earlier text isn't
+    // kept anywhere once aiTitle is overwritten. Not shown in the UI (there's no way to
+    // jump to where a title changed yet), but kept searchable - see scoreRecord in lib.js.
+    aiTitleHistory: [],
     firstMessage: '',
     recentUserTexts: [],
     allUserText: '',
@@ -49,7 +54,14 @@ async function parseSession(filePath) {
     }
     if (!record.cwd && d.cwd) record.cwd = d.cwd;
     if (d.gitBranch) record.gitBranch = d.gitBranch;
-    if (d.aiTitle) record.aiTitle = d.aiTitle;
+    if (d.aiTitle) {
+      record.aiTitle = d.aiTitle;
+      // The same title re-fires many times as the event replays through the file -
+      // only record it as a "variation" the first time it actually changes.
+      if (record.aiTitleHistory[record.aiTitleHistory.length - 1] !== d.aiTitle) {
+        record.aiTitleHistory.push(d.aiTitle);
+      }
+    }
 
     if (!d.isMeta && (d.type === 'user' || d.type === 'assistant')) {
       record.messageCount++;
@@ -122,6 +134,7 @@ async function scan(cache, nextCache) {
         cwd: parsed.cwd,
         gitBranch,
         aiTitle: parsed.aiTitle,
+        aiTitleHistory: parsed.aiTitleHistory,
         firstMessage: parsed.firstMessage,
         recentUserTexts: parsed.recentUserTexts,
         allUserText: parsed.allUserText,

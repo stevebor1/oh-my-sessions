@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
-const { extractText, collapse, appendUserText } = require('./shared');
+const { extractText, trimForDisplay, summarizeUserTexts } = require('./shared');
 
 const SESSIONS_DIR = path.join(os.homedir(), '.grok', 'sessions');
 const EXCERPT_LEN = 220;
@@ -12,9 +12,18 @@ const USER_QUERY_RE = /<user_query>([\s\S]*?)<\/user_query>/;
 
 // Grok Build injects several synthetic "user"-role messages (<user_info>, <system-reminder>, ...)
 // before the real prompts, which are wrapped in <user_query> tags - so we look for that tag
-// specifically rather than trusting every user-role message. Reads the whole file (no early
-// exit) so every prompt in the session is captured, not just the first.
-async function parseUserMessages(chatHistoryPath) {
+// specifically rather than trusting every user-role message. Single source of truth for "is
+// this line a real user prompt," shared by the scan-time parser and the lazy fetchers below.
+function extractUserMessageText(d) {
+  if (d.type !== 'user') return null;
+  const text = extractText(d.content).trim();
+  const match = text.match(USER_QUERY_RE);
+  return match && match[1].trim() ? match[1].trim() : null;
+}
+
+// Reads the whole file (no early exit) so every prompt in the session is captured.
+async function extractUserMessages(chatHistoryPath) {
+  const texts = [];
   let rl;
   try {
     rl = readline.createInterface({
@@ -22,11 +31,8 @@ async function parseUserMessages(chatHistoryPath) {
       crlfDelay: Infinity,
     });
   } catch {
-    return { firstMessage: '', allUserText: '' };
+    return texts;
   }
-
-  let firstMessage = '';
-  let allUserText = '';
   for await (const line of rl) {
     if (!line) continue;
     let d;
@@ -35,16 +41,10 @@ async function parseUserMessages(chatHistoryPath) {
     } catch {
       continue;
     }
-    if (d.type !== 'user') continue;
-    const text = extractText(d.content).trim();
-    const match = text.match(USER_QUERY_RE);
-    if (match && match[1].trim()) {
-      const collapsed = collapse(match[1], EXCERPT_LEN);
-      if (!firstMessage) firstMessage = collapsed;
-      allUserText = appendUserText(allUserText, collapsed);
-    }
+    const text = extractUserMessageText(d);
+    if (text) texts.push(text);
   }
-  return { firstMessage, allUserText };
+  return texts;
 }
 
 async function scan(cache, nextCache) {
@@ -101,9 +101,10 @@ async function scan(cache, nextCache) {
           firstMessage = cached.firstMessage;
           allUserText = cached.allUserText;
         } else {
-          const parsed = await parseUserMessages(chatHistoryPath);
-          firstMessage = parsed.firstMessage;
-          allUserText = parsed.allUserText;
+          const texts = await extractUserMessages(chatHistoryPath);
+          const summarized = summarizeUserTexts(texts, EXCERPT_LEN);
+          firstMessage = summarized.firstMessage;
+          allUserText = summarized.allUserText;
         }
         nextCache[cacheKey] = { mtimeMs: chatStat.mtimeMs, size: chatStat.size, firstMessage, allUserText };
       }
@@ -140,34 +141,20 @@ function orphanHint(record) {
   ];
 }
 
-// Lazy, uncached, full-file read (unlike findFirstMessage's early-exit) - only called
-// once, on demand, when a session's confirm screen is opened.
-async function lastMessage(record) {
+// Lazy, uncached, full-file read - only called on demand for one specific session.
+async function extractUserMessagesForRecord(record) {
   const chatHistoryPath = path.join(SESSIONS_DIR, encodeURIComponent(record.cwd), record.sessionId, 'chat_history.jsonl');
-  let rl;
-  try {
-    rl = readline.createInterface({ input: fs.createReadStream(chatHistoryPath, { encoding: 'utf8' }), crlfDelay: Infinity });
-  } catch {
-    return '';
-  }
+  return extractUserMessages(chatHistoryPath);
+}
 
-  let result = '';
-  for await (const line of rl) {
-    if (!line) continue;
-    let d;
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (d.type !== 'user') continue;
-    const text = extractText(d.content).trim();
-    const match = text.match(USER_QUERY_RE);
-    if (match && match[1].trim()) {
-      result = collapse(match[1], EXCERPT_LEN);
-    }
-  }
-  return result;
+async function firstMessage(record) {
+  const texts = await extractUserMessagesForRecord(record);
+  return texts.length ? trimForDisplay(texts[0]) : '';
+}
+
+async function lastMessage(record) {
+  const texts = await extractUserMessagesForRecord(record);
+  return texts.length ? trimForDisplay(texts[texts.length - 1]) : '';
 }
 
 module.exports = {
@@ -178,5 +165,6 @@ module.exports = {
   scan,
   resumeArgs,
   orphanHint,
+  firstMessage,
   lastMessage,
 };

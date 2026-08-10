@@ -60,6 +60,14 @@ async function lastMessageFor(record) {
   return provider.lastMessage(record);
 }
 
+// Display-quality version of record.firstMessage (which is flattened/tightly-capped
+// for the search index) - fetched lazily, preserves real line breaks, generous cap.
+async function firstMessageFor(record) {
+  const provider = providerFor(record);
+  if (!provider || !provider.firstMessage) return '';
+  return provider.firstMessage(record);
+}
+
 function scoreRecord(record, tokens) {
   // allUserText covers every user prompt in the session (firstMessage is just its first chunk),
   // so searching it also covers firstMessage without listing it separately.
@@ -123,6 +131,7 @@ module.exports = {
   relativeTime,
   listScratchpad,
   lastMessageFor,
+  firstMessageFor,
   formatSize,
   resumeArgsFor,
   orphanHintFor,

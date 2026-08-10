@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { collapse, appendUserText } = require('./shared');
+const { trimForDisplay, summarizeUserTexts } = require('./shared');
 
 const STORAGE_DIR = path.join(os.homedir(), '.local', 'share', 'opencode', 'storage');
 const SESSION_DIR = path.join(STORAGE_DIR, 'session');
@@ -14,18 +14,19 @@ const DEFAULT_TITLE_RE = /^New session -/;
 
 // message/part ids look like sortable (ULID/cuid2-style) ids, so an ascending filename
 // sort approximates chronological order without needing timestamps. Reads every user
-// message's parts (no early exit) so every prompt in the session is captured.
-function inspectMessages(sessionId) {
+// message's parts (no early exit) so every prompt in the session is captured - shared
+// by the scan-time parser and the lazy first/last-message fetchers below, so a single
+// forward pass serves both instead of scan needing a separate reverse-order pass.
+function extractUserTexts(sessionId) {
   const msgDir = path.join(MESSAGE_DIR, sessionId);
   let files;
   try {
     files = fs.readdirSync(msgDir).filter((f) => f.endsWith('.json')).sort();
   } catch {
-    return { count: 0, firstMessage: '', allUserText: '' };
+    return { count: 0, texts: [] };
   }
 
-  let firstMessage = '';
-  let allUserText = '';
+  const texts = [];
   for (const file of files) {
     let msg;
     try {
@@ -51,15 +52,13 @@ function inspectMessages(sessionId) {
         continue;
       }
       if (part.type === 'text' && part.text && part.text.trim()) {
-        const collapsed = collapse(part.text.trim(), EXCERPT_LEN);
-        if (!firstMessage) firstMessage = collapsed;
-        allUserText = appendUserText(allUserText, collapsed);
+        texts.push(part.text.trim());
         break; // one text part per message is enough - move to the next message
       }
     }
   }
 
-  return { count: files.length, firstMessage, allUserText };
+  return { count: files.length, texts };
 }
 
 async function scan(cache, nextCache) {
@@ -95,19 +94,34 @@ async function scan(cache, nextCache) {
       const cacheKey = `opencode:${filePath}`;
       const cached = cache[cacheKey];
       let session;
-      let inspected;
+      let messageCount;
+      let sessionFirstMessage;
+      let sessionAllUserText;
       if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
         session = cached.session;
-        inspected = cached.inspected;
+        messageCount = cached.messageCount;
+        sessionFirstMessage = cached.firstMessage;
+        sessionAllUserText = cached.allUserText;
       } else {
         try {
           session = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         } catch {
           continue;
         }
-        inspected = inspectMessages(session.id);
+        const inspected = extractUserTexts(session.id);
+        messageCount = inspected.count;
+        const summarized = summarizeUserTexts(inspected.texts, EXCERPT_LEN);
+        sessionFirstMessage = summarized.firstMessage;
+        sessionAllUserText = summarized.allUserText;
       }
-      nextCache[cacheKey] = { mtimeMs: stat.mtimeMs, size: stat.size, session, inspected };
+      nextCache[cacheKey] = {
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        session,
+        messageCount,
+        firstMessage: sessionFirstMessage,
+        allUserText: sessionAllUserText,
+      };
 
       if (!session || !session.directory) continue;
 
@@ -117,9 +131,9 @@ async function scan(cache, nextCache) {
         cwd: session.directory,
         gitBranch: null,
         aiTitle: session.title && !DEFAULT_TITLE_RE.test(session.title) ? session.title : null,
-        firstMessage: inspected.firstMessage,
-        allUserText: inspected.allUserText,
-        messageCount: inspected.count,
+        firstMessage: sessionFirstMessage,
+        allUserText: sessionAllUserText,
+        messageCount,
         mtimeMs: (session.time && session.time.updated) || stat.mtimeMs,
         pathExists: fs.existsSync(session.directory),
       });
@@ -135,47 +149,14 @@ function resumeArgs() {
   return null;
 }
 
-// Lazy, uncached, reverse-order scan (unlike inspectMessages's forward early-exit) - only
-// called once, on demand, when a session's confirm screen is opened.
+function firstMessage(record) {
+  const { texts } = extractUserTexts(record.sessionId);
+  return texts.length ? trimForDisplay(texts[0]) : '';
+}
+
 function lastMessage(record) {
-  const msgDir = path.join(MESSAGE_DIR, record.sessionId);
-  let files;
-  try {
-    files = fs.readdirSync(msgDir).filter((f) => f.endsWith('.json')).sort().reverse();
-  } catch {
-    return '';
-  }
-
-  for (const file of files) {
-    let msg;
-    try {
-      msg = JSON.parse(fs.readFileSync(path.join(msgDir, file), 'utf8'));
-    } catch {
-      continue;
-    }
-    if (msg.role !== 'user') continue;
-
-    const partDir = path.join(PART_DIR, msg.id);
-    let partFiles;
-    try {
-      partFiles = fs.readdirSync(partDir).filter((f) => f.endsWith('.json')).sort();
-    } catch {
-      continue;
-    }
-
-    for (const partFile of partFiles) {
-      let part;
-      try {
-        part = JSON.parse(fs.readFileSync(path.join(partDir, partFile), 'utf8'));
-      } catch {
-        continue;
-      }
-      if (part.type === 'text' && part.text && part.text.trim()) {
-        return collapse(part.text.trim(), EXCERPT_LEN);
-      }
-    }
-  }
-  return '';
+  const { texts } = extractUserTexts(record.sessionId);
+  return texts.length ? trimForDisplay(texts[texts.length - 1]) : '';
 }
 
 module.exports = {
@@ -185,5 +166,6 @@ module.exports = {
   glyph: '■',
   scan,
   resumeArgs,
+  firstMessage,
   lastMessage,
 };

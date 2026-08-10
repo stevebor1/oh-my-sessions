@@ -4,13 +4,23 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
-const { extractText, collapse, appendUserText } = require('./shared');
+const { extractText, collapse, trimForDisplay, summarizeUserTexts } = require('./shared');
 
 const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 const EXCERPT_LEN = 220;
 const SCRATCHPAD_EXT = /\.(md|txt)$/i;
 const MAX_PREVIEW_BYTES = 200000;
 const BOILERPLATE_RE = /^<(command-name|local-command-stdout)>/;
+
+// Single source of truth for "does this JSONL line represent a real user prompt" -
+// shared by the scan-time parser and the lazy first/last-message fetchers below, so
+// the two can't drift out of sync on what counts as boilerplate (as they had before).
+function extractUserMessageText(d) {
+  if (d.isMeta || d.isSidechain || d.type !== 'user' || !d.message || d.message.role !== 'user') return null;
+  const text = extractText(d.message.content).trim();
+  if (!text || BOILERPLATE_RE.test(text)) return null;
+  return text;
+}
 
 async function parseSession(filePath) {
   const record = {
@@ -21,6 +31,7 @@ async function parseSession(filePath) {
     allUserText: '',
     messageCount: 0,
   };
+  const userTexts = [];
 
   const rl = readline.createInterface({
     input: fs.createReadStream(filePath, { encoding: 'utf8' }),
@@ -43,16 +54,13 @@ async function parseSession(filePath) {
       record.messageCount++;
     }
 
-    if (!d.isMeta && !d.isSidechain && d.type === 'user' && d.message && d.message.role === 'user') {
-      const text = extractText(d.message.content).trim();
-      if (text && !BOILERPLATE_RE.test(text)) {
-        const collapsed = collapse(text, EXCERPT_LEN);
-        if (!record.firstMessage) record.firstMessage = collapsed;
-        record.allUserText = appendUserText(record.allUserText, collapsed);
-      }
-    }
+    const text = extractUserMessageText(d);
+    if (text) userTexts.push(text);
   }
 
+  const summary = summarizeUserTexts(userTexts, EXCERPT_LEN);
+  record.firstMessage = summary.firstMessage;
+  record.allUserText = summary.allUserText;
   return record;
 }
 
@@ -141,18 +149,17 @@ function encodePath(p) {
   return p.replace(/[:\\]/g, '-');
 }
 
-// Lazy, uncached, full-file read (unlike parseSession's early-exit for firstMessage) -
-// only called once, on demand, when a session's confirm screen is opened.
-async function lastMessage(record) {
+// Lazy, uncached, full-file read - only called on demand for one specific session
+// (e.g. opening its confirm/detail screen), not during the bulk scan.
+async function extractUserMessagesForRecord(record) {
   const filePath = path.join(PROJECTS_DIR, encodePath(record.cwd), `${record.sessionId}.jsonl`);
+  const texts = [];
   let rl;
   try {
     rl = readline.createInterface({ input: fs.createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
   } catch {
-    return '';
+    return texts;
   }
-
-  let result = '';
   for await (const line of rl) {
     if (!line) continue;
     let d;
@@ -161,12 +168,20 @@ async function lastMessage(record) {
     } catch {
       continue;
     }
-    if (!d.isMeta && !d.isSidechain && d.type === 'user' && d.message && d.message.role === 'user') {
-      const text = extractText(d.message.content).trim();
-      if (text && !/^<command-name>/.test(text)) result = collapse(text, EXCERPT_LEN);
-    }
+    const text = extractUserMessageText(d);
+    if (text) texts.push(text);
   }
-  return result;
+  return texts;
+}
+
+async function firstMessage(record) {
+  const texts = await extractUserMessagesForRecord(record);
+  return texts.length ? trimForDisplay(texts[0]) : '';
+}
+
+async function lastMessage(record) {
+  const texts = await extractUserMessagesForRecord(record);
+  return texts.length ? trimForDisplay(texts[texts.length - 1]) : '';
 }
 
 function scratchpadDir(record) {
@@ -212,5 +227,6 @@ module.exports = {
   resumeArgs,
   orphanHint,
   listScratchpad,
+  firstMessage,
   lastMessage,
 };

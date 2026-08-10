@@ -34,9 +34,19 @@ function extractText(content) {
   return '';
 }
 
+// For the search index: flattens all whitespace (including newlines) to single spaces
+// and caps tightly, since this feeds a cache and a search haystack, not a human reader.
 function collapse(str, len) {
   const flat = str.replace(/\s+/g, ' ').trim();
   return flat.length > len ? flat.slice(0, len - 1) + '…' : flat;
+}
+
+// For on-demand display (confirm/detail screens): preserves real line breaks (so
+// paragraphs and inline markdown structure survive) and caps far more generously,
+// since this is fetched lazily for one record at a time, not cached in bulk.
+function trimForDisplay(str, maxLen = 4000) {
+  const trimmed = str.replace(/\n{3,}/g, '\n\n').trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen - 1) + '…' : trimmed;
 }
 
 function formatSize(bytes) {
@@ -52,11 +62,29 @@ function appendUserText(acc, text) {
   return acc ? `${acc} ${text}` : text;
 }
 
+// Turns a provider's plain array of raw (unflattened) user message texts, in
+// chronological order, into the fields the search index actually needs. Standardizes
+// this aggregation so providers only need to implement "collect the raw texts," not
+// separately re-derive firstMessage/allUserText themselves.
+function summarizeUserTexts(texts, excerptLen) {
+  let firstMessage = '';
+  let allUserText = '';
+  for (const text of texts) {
+    if (!text) continue;
+    const collapsed = collapse(text, excerptLen);
+    if (!firstMessage) firstMessage = collapsed;
+    allUserText = appendUserText(allUserText, collapsed);
+  }
+  return { firstMessage, allUserText };
+}
+
 module.exports = {
   loadCache,
   saveCache,
   extractText,
   collapse,
+  trimForDisplay,
   formatSize,
   appendUserText,
+  summarizeUserTexts,
 };

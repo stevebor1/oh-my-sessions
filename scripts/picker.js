@@ -14,6 +14,7 @@ const {
   formatSize,
   resumeArgsFor,
   orphanHintFor,
+  firstMessageFor,
   lastMessageFor,
   providerLabel,
   providerGlyph,
@@ -52,12 +53,14 @@ async function enterConfirmMode(state, record) {
   state.scratchpadFiles = listScratchpad(record);
   state.confirmItems = buildConfirmItems(state);
   state.confirmIndex = 0;
+  state.firstMessage = null;
   state.lastMessage = null;
   renderConfirm(state);
 
-  const last = await lastMessageFor(record);
+  const [first, last] = await Promise.all([firstMessageFor(record), lastMessageFor(record)]);
   // Guard against a stale async result landing after the user already navigated away.
   if (state.confirmRecord === record && state.mode === 'confirm') {
+    state.firstMessage = first;
     state.lastMessage = last;
     renderConfirm(state);
   }
@@ -80,6 +83,35 @@ const HEAVY_COLOR = '\x1b[38;2;230;180;70m'; // amber
 
 function colorize(text, color) {
   return `${color}${text}${FG_RESET}`;
+}
+
+// The message text reaching here is already flattened to a single line and capped at
+// ~220 chars by collapse() in lib.js's shared module - so multi-paragraph/code-block
+// structure is already gone by the time it's extracted. Inline styling (bold/italic/
+// code) survives that flattening fine, so that's what this formats - not a full
+// markdown renderer. Uses attribute-specific resets (22/23, not a blanket 0) so this
+// stays safe to nest inside a reverse-video-wrapped line elsewhere, matching FG_RESET's
+// approach above.
+const MD_INLINE_RE = /\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|\*([^*]+)\*|_([^_]+)_/g;
+const CODE_COLOR = '\x1b[38;2;100;200;220m';
+
+function formatInlineMarkdown(text) {
+  if (!text) return '';
+  let result = '';
+  let lastIndex = 0;
+  let match;
+  MD_INLINE_RE.lastIndex = 0;
+  while ((match = MD_INLINE_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) result += text.slice(lastIndex, match.index);
+    if (match[1] !== undefined) result += `\x1b[1m${match[1]}\x1b[22m`;
+    else if (match[2] !== undefined) result += `\x1b[1m${match[2]}\x1b[22m`;
+    else if (match[3] !== undefined) result += colorize(match[3], CODE_COLOR);
+    else if (match[4] !== undefined) result += `\x1b[3m${match[4]}\x1b[23m`;
+    else if (match[5] !== undefined) result += `\x1b[3m${match[5]}\x1b[23m`;
+    lastIndex = MD_INLINE_RE.lastIndex;
+  }
+  if (lastIndex < text.length) result += text.slice(lastIndex);
+  return result;
 }
 
 function buildLegend(records) {
@@ -166,16 +198,19 @@ function renderConfirm(state) {
     console.log(`  ${(label + ':').padEnd(labelWidth + 2)}${value}`);
   });
 
-  if (record.firstMessage) {
+  // Use the lazily-fetched, full-fidelity first message once it lands; until then, fall
+  // back to the flattened/capped one from the scan cache so something shows immediately.
+  const displayFirst = state.firstMessage !== null ? state.firstMessage : record.firstMessage;
+  if (displayFirst) {
     console.log('');
-    console.log(`  First message: ${record.firstMessage}`);
+    console.log(`  First message: ${formatInlineMarkdown(displayFirst)}`);
   }
   if (state.lastMessage === null) {
     console.log('  ...');
     console.log('  Last message:  (loading...)');
-  } else if (state.lastMessage && state.lastMessage !== record.firstMessage) {
+  } else if (state.lastMessage && state.lastMessage !== displayFirst) {
     console.log('  ...');
-    console.log(`  Last message:  ${state.lastMessage}`);
+    console.log(`  Last message:  ${formatInlineMarkdown(state.lastMessage)}`);
   }
   console.log('');
 

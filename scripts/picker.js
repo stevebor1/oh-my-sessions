@@ -7,6 +7,9 @@ const { spawn, spawnSync } = require('child_process');
 const {
   PROVIDERS,
   SORT_MODES,
+  MIN_SEARCH_DEPTH,
+  MAX_SEARCH_DEPTH,
+  DEFAULT_SEARCH_DEPTH,
   scan,
   filterRecords,
   relativeTime,
@@ -31,7 +34,7 @@ function truncate(str, len) {
 
 function computeFiltered(records, state) {
   const base = state.pathFilter ? records.filter((r) => r.cwd === state.pathFilter) : records;
-  return filterRecords(base, state.filterText, state.sortMode);
+  return filterRecords(base, state.filterText, state.sortMode, { expanded: state.expandedSearch, depth: state.searchDepth });
 }
 
 function buildConfirmItems(state) {
@@ -148,15 +151,18 @@ function renderRow(record, selected, cols) {
 function render(state) {
   const cols = process.stdout.columns || 100;
   const rows = process.stdout.rows || 24;
-  const visibleRows = Math.max(5, rows - 7);
+  const visibleRows = Math.max(5, rows - 8);
 
   if (state.selectedIndex < state.viewOffset) state.viewOffset = state.selectedIndex;
   if (state.selectedIndex >= state.viewOffset + visibleRows) {
     state.viewOffset = state.selectedIndex - visibleRows + 1;
   }
 
+  const searchModeLabel = state.expandedSearch ? 'expanded' : `fast:last${state.searchDepth}`;
+
   const lines = [];
   lines.push(`Sessions — type to filter, ↑/↓ move, → filter by path/select, ← back, Enter select, Tab sort:${state.sortMode}, Esc/Ctrl+C quit`);
+  lines.push(`Ctrl+F search:${searchModeLabel} (Ctrl+↑/↓ adjust depth)`);
   lines.push(state.legendLine);
   lines.push(`> ${state.filterText}█`);
   if (state.pathFilter) lines.push(`Filtered to path: ${state.pathFilter}  (Esc clears this filter)`);
@@ -338,6 +344,30 @@ async function handleListKey(state, records, key, str) {
     cleanupAndExit();
     return;
   }
+  if (key.ctrl && key.name === 'f') {
+    state.expandedSearch = !state.expandedSearch;
+    state.filtered = computeFiltered(records, state);
+    state.selectedIndex = 0;
+    state.viewOffset = 0;
+    render(state);
+    return;
+  }
+  if (key.ctrl && key.name === 'up') {
+    state.searchDepth = Math.min(MAX_SEARCH_DEPTH, state.searchDepth + 1);
+    state.filtered = computeFiltered(records, state);
+    state.selectedIndex = 0;
+    state.viewOffset = 0;
+    render(state);
+    return;
+  }
+  if (key.ctrl && key.name === 'down') {
+    state.searchDepth = Math.max(MIN_SEARCH_DEPTH, state.searchDepth - 1);
+    state.filtered = computeFiltered(records, state);
+    state.selectedIndex = 0;
+    state.viewOffset = 0;
+    render(state);
+    return;
+  }
   if (key.name === 'up') {
     state.selectedIndex = Math.max(0, state.selectedIndex - 1);
     render(state);
@@ -481,6 +511,8 @@ async function runPicker() {
   const state = {
     filterText: '',
     sortMode: 'recency',
+    expandedSearch: false,
+    searchDepth: DEFAULT_SEARCH_DEPTH,
     pathFilter: null,
     legendLine: buildLegend(records),
     filtered: filterRecords(records, '', 'recency'),

@@ -96,11 +96,13 @@ async function scan(cache, nextCache) {
       let session;
       let messageCount;
       let sessionFirstMessage;
+      let sessionRecentUserTexts;
       let sessionAllUserText;
       if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
         session = cached.session;
         messageCount = cached.messageCount;
         sessionFirstMessage = cached.firstMessage;
+        sessionRecentUserTexts = cached.recentUserTexts || [];
         sessionAllUserText = cached.allUserText;
       } else {
         try {
@@ -112,6 +114,7 @@ async function scan(cache, nextCache) {
         messageCount = inspected.count;
         const summarized = summarizeUserTexts(inspected.texts, EXCERPT_LEN);
         sessionFirstMessage = summarized.firstMessage;
+        sessionRecentUserTexts = summarized.recentUserTexts;
         sessionAllUserText = summarized.allUserText;
       }
       nextCache[cacheKey] = {
@@ -120,6 +123,7 @@ async function scan(cache, nextCache) {
         session,
         messageCount,
         firstMessage: sessionFirstMessage,
+        recentUserTexts: sessionRecentUserTexts,
         allUserText: sessionAllUserText,
       };
 
@@ -132,6 +136,7 @@ async function scan(cache, nextCache) {
         gitBranch: null,
         aiTitle: session.title && !DEFAULT_TITLE_RE.test(session.title) ? session.title : null,
         firstMessage: sessionFirstMessage,
+        recentUserTexts: sessionRecentUserTexts,
         allUserText: sessionAllUserText,
         messageCount,
         mtimeMs: (session.time && session.time.updated) || stat.mtimeMs,

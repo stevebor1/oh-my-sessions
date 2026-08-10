@@ -93,20 +93,23 @@ async function scan(cache, nextCache) {
       }
 
       let firstMessage = '';
+      let recentUserTexts = [];
       let allUserText = '';
       if (chatStat) {
         const cacheKey = `grok:${chatHistoryPath}`;
         const cached = cache[cacheKey];
         if (cached && cached.mtimeMs === chatStat.mtimeMs && cached.size === chatStat.size) {
           firstMessage = cached.firstMessage;
+          recentUserTexts = cached.recentUserTexts || [];
           allUserText = cached.allUserText;
         } else {
           const texts = await extractUserMessages(chatHistoryPath);
           const summarized = summarizeUserTexts(texts, EXCERPT_LEN);
           firstMessage = summarized.firstMessage;
+          recentUserTexts = summarized.recentUserTexts;
           allUserText = summarized.allUserText;
         }
-        nextCache[cacheKey] = { mtimeMs: chatStat.mtimeMs, size: chatStat.size, firstMessage, allUserText };
+        nextCache[cacheKey] = { mtimeMs: chatStat.mtimeMs, size: chatStat.size, firstMessage, recentUserTexts, allUserText };
       }
 
       const parsedTime = Date.parse(summary.last_active_at || summary.updated_at || '');
@@ -119,6 +122,7 @@ async function scan(cache, nextCache) {
         gitBranch: null,
         aiTitle: summary.generated_title || summary.session_summary || null,
         firstMessage,
+        recentUserTexts,
         allUserText,
         messageCount: summary.num_chat_messages || summary.num_messages || 0,
         mtimeMs,

@@ -28,6 +28,7 @@ async function parseSession(filePath) {
     gitBranch: null,
     aiTitle: null,
     firstMessage: '',
+    recentUserTexts: [],
     allUserText: '',
     messageCount: 0,
   };
@@ -60,6 +61,7 @@ async function parseSession(filePath) {
 
   const summary = summarizeUserTexts(userTexts, EXCERPT_LEN);
   record.firstMessage = summary.firstMessage;
+  record.recentUserTexts = summary.recentUserTexts;
   record.allUserText = summary.allUserText;
   return record;
 }
@@ -121,6 +123,7 @@ async function scan(cache, nextCache) {
         gitBranch,
         aiTitle: parsed.aiTitle,
         firstMessage: parsed.firstMessage,
+        recentUserTexts: parsed.recentUserTexts,
         allUserText: parsed.allUserText,
         messageCount: parsed.messageCount,
         mtimeMs: stat.mtimeMs,

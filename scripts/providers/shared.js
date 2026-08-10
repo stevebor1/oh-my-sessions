@@ -5,8 +5,13 @@ const path = require('path');
 
 const CACHE_DIR = path.join(__dirname, '..', '..', '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'index.json');
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 const MAX_USER_TEXT_LEN = 8000;
+// Upper bound on how many trailing messages a record keeps for the fast-search "recent
+// history" window - the picker's adjustable depth is clamped to this. Bounds cache size
+// regardless of a session's total length, independent of MAX_USER_TEXT_LEN's cap on the
+// full-conversation blob used by expanded search.
+const MAX_RECENT_MESSAGES = 20;
 
 function loadCache() {
   try {
@@ -65,17 +70,24 @@ function appendUserText(acc, text) {
 // Turns a provider's plain array of raw (unflattened) user message texts, in
 // chronological order, into the fields the search index actually needs. Standardizes
 // this aggregation so providers only need to implement "collect the raw texts," not
-// separately re-derive firstMessage/allUserText themselves.
+// separately re-derive firstMessage/recentUserTexts/allUserText themselves.
+// recentUserTexts (the trailing MAX_RECENT_MESSAGES messages, oldest-to-newest) falls
+// out of the same pass for free - the provider already has to read the whole session to
+// build allUserText, so no extra I/O is needed to keep a window of the tail end too.
+// The picker slices this window down to whatever depth the user has dialed in.
 function summarizeUserTexts(texts, excerptLen) {
   let firstMessage = '';
   let allUserText = '';
+  const recentUserTexts = [];
   for (const text of texts) {
     if (!text) continue;
     const collapsed = collapse(text, excerptLen);
     if (!firstMessage) firstMessage = collapsed;
     allUserText = appendUserText(allUserText, collapsed);
+    recentUserTexts.push(collapsed);
+    if (recentUserTexts.length > MAX_RECENT_MESSAGES) recentUserTexts.shift();
   }
-  return { firstMessage, allUserText };
+  return { firstMessage, recentUserTexts, allUserText };
 }
 
 module.exports = {
@@ -87,4 +99,5 @@ module.exports = {
   formatSize,
   appendUserText,
   summarizeUserTexts,
+  MAX_RECENT_MESSAGES,
 };

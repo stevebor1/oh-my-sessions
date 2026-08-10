@@ -1,12 +1,16 @@
 'use strict';
 
-const { loadCache, saveCache, formatSize } = require('./providers/shared');
+const { loadCache, saveCache, formatSize, MAX_RECENT_MESSAGES } = require('./providers/shared');
 const claudeProvider = require('./providers/claude');
 const grokProvider = require('./providers/grok');
 const opencodeProvider = require('./providers/opencode');
 
 const PROVIDERS = [claudeProvider, grokProvider, opencodeProvider];
 const PROVIDERS_BY_ID = Object.fromEntries(PROVIDERS.map((p) => [p.id, p]));
+
+const MIN_SEARCH_DEPTH = 1;
+const MAX_SEARCH_DEPTH = MAX_RECENT_MESSAGES;
+const DEFAULT_SEARCH_DEPTH = 3;
 
 async function scan() {
   const cache = loadCache();
@@ -68,10 +72,17 @@ async function firstMessageFor(record) {
   return provider.firstMessage(record);
 }
 
-function scoreRecord(record, tokens) {
-  // allUserText covers every user prompt in the session (firstMessage is just its first chunk),
-  // so searching it also covers firstMessage without listing it separately.
-  const haystack = [record.cwd, record.allUserText, record.aiTitle, record.gitBranch, providerLabel(record.provider)]
+// Two search tiers, both built from fields already sitting in memory from the scan
+// cache - neither does any file I/O, so "fast" vs "expanded" is about match precision,
+// not speed. Fast: title + first message + a depth-adjustable window of the most
+// recent messages. Expanded: title + every user prompt in the session (allUserText
+// already covers first/recent messages too, so it's a strict superset).
+function scoreRecord(record, tokens, { expanded = false, depth = DEFAULT_SEARCH_DEPTH } = {}) {
+  const conversationFields = expanded
+    ? [record.allUserText]
+    : [record.firstMessage, (record.recentUserTexts || []).slice(-depth).join(' • ')];
+
+  const haystack = [record.cwd, ...conversationFields, record.aiTitle, record.gitBranch, providerLabel(record.provider)]
     .filter(Boolean)
     .join(' • ')
     .toLowerCase();
@@ -97,14 +108,14 @@ function compareBy(sortMode) {
   }
 }
 
-function filterRecords(records, filterText, sortMode = 'recency') {
+function filterRecords(records, filterText, sortMode = 'recency', searchOptions) {
   const cmp = compareBy(sortMode);
   if (!filterText.trim()) {
     return records.slice().sort(cmp);
   }
   const tokens = filterText.toLowerCase().split(/\s+/).filter(Boolean);
   return records
-    .map((r) => ({ r, score: scoreRecord(r, tokens) }))
+    .map((r) => ({ r, score: scoreRecord(r, tokens, searchOptions) }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score || cmp(a.r, b.r))
     .map((x) => x.r);
@@ -125,6 +136,9 @@ function relativeTime(mtimeMs) {
 module.exports = {
   PROVIDERS,
   SORT_MODES,
+  MIN_SEARCH_DEPTH,
+  MAX_SEARCH_DEPTH,
+  DEFAULT_SEARCH_DEPTH,
   scan,
   scoreRecord,
   filterRecords,

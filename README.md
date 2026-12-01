@@ -57,9 +57,27 @@ needed. Open a new terminal and run `oh-my-sessions`.
 
    ```powershell
    function sessions {
-       node "$HOME\source\oh-my-sessions\scripts\picker.js" @args
+       $resumeFile = Join-Path ([IO.Path]::GetTempPath()) "oh-my-sessions-resume-$PID.json"
+       Remove-Item -LiteralPath $resumeFile -ErrorAction SilentlyContinue
+       $env:OMS_RESUME_FILE = $resumeFile
+       try {
+           node "$HOME\source\oh-my-sessions\scripts\picker.js" @args
+       } finally {
+           Remove-Item Env:OMS_RESUME_FILE -ErrorAction SilentlyContinue
+       }
+       if (Test-Path -LiteralPath $resumeFile) {
+           $resume = Get-Content -LiteralPath $resumeFile -Raw | ConvertFrom-Json
+           Remove-Item -LiteralPath $resumeFile
+           Push-Location -LiteralPath $resume.cwd
+           try { & $resume.command @($resume.args) } finally { Pop-Location }
+       }
    }
    ```
+
+   When you pick "Resume in this terminal", the picker exits and this function
+   starts the session itself, so the resumed tool has the console to itself.
+   Without the wrapper (for example via the npm `oh-my-sessions` command), the
+   picker falls back to launching the session as a child process.
 
 4. Save, then **open a new terminal window** - profile changes only apply to new
    sessions, not the one you edited it from.
@@ -98,7 +116,28 @@ needed. Open a new terminal and run `oh-my-sessions`.
 - Inside the full conversation view: `↑`/`↓` scroll one turn, `PageUp`/`PageDown` jump
   five, type to search within the conversation (hides non-matching turns and highlights
   the match in each one shown), `Esc`/`←` back out. A single turn too long for one
-  screen is truncated with a marker - see your terminal's scrollback for the rest.
+  screen is truncated with a marker.
+- The picker draws in the terminal's alternate screen, so it leaves nothing in your
+  scrollback and your terminal history is back as it was when it exits.
+
+### Inside Herdr
+
+When `sessions` runs in a [Herdr](https://herdr.dev/) pane
+(`HERDR_ENV=1`), the confirm screen adds Herdr options for Claude Code, Grok and
+OpenCode sessions:
+
+- `[0]` **Switch to it in Herdr**: shown when the session is already running in a Herdr
+  pane in any workspace. It's highlighted by default, so `Enter` jumps straight there
+  instead of opening a duplicate.
+- `[4]` **New Herdr pane** beside the picker. The picker keeps focus, so you can open
+  several sessions in a row.
+- `[5]` **New Herdr tab** in the workspace that already holds that repo (matched by the
+  folders of its panes), or the current workspace if none does.
+- `[6]` **New Herdr workspace**, labeled with the repo folder name.
+
+Sessions are started with `herdr agent start`, so each one appears in Herdr as a named
+agent (the session title plus part of its ID). No Herdr plugin is required; the picker
+uses the `herdr` CLI over the current session's socket.
 
 ## Architecture
 
@@ -107,6 +146,8 @@ needed. Open a new terminal and run `oh-my-sessions`.
   fullConversation? }`
 - `scripts/lib.js` - aggregates every provider's `scan()`, handles search/sort/caching
 - `scripts/picker.js` - the interactive terminal UI
+- `scripts/herdr.js` - Herdr integration (open, switch to, and locate sessions via the
+  `herdr` CLI)
 
 Adding support for another CLI means writing one new file in `scripts/providers/` -
 the picker itself doesn't need to change.

@@ -23,6 +23,17 @@ const {
   providerLabel,
   providerGlyph,
 } = require('./lib');
+const herdr = require('./herdr');
+
+// The picker draws in the terminal's alternate screen buffer so its redraws never
+// land in the user's scrollback. Clearing with "home + erase below" rather than
+// ESC[2J matters too: Windows Terminal pushes the whole screen into scrollback on
+// ESC[2J, and a large scrollback makes the next full-screen app (claude --resume)
+// stall the terminal while it redraws.
+const ENTER_ALT_SCREEN = '\x1b[?1049h';
+const LEAVE_ALT_SCREEN = '\x1b[?1049l';
+const CLEAR_SCREEN = '\x1b[H\x1b[J';
+let inAltScreen = false;
 
 const HEAVY_MESSAGE_THRESHOLD = 150;
 const HEAVY_TAG = '[!]';
@@ -45,6 +56,19 @@ function buildConfirmItems(state) {
     state.scratchpadFiles.slice(0, MAX_SCRATCHPAD_ROWS).forEach((file) => items.push({ type: 'scratchpad', file }));
   }
   if (record.pathExists && resumeArgsFor(record)) {
+    const ctx = state.herdrCtx;
+    if (ctx && herdr.agentKindFor(record)) {
+      // Already running somewhere in Herdr: offer to jump there first, and flag that
+      // the other options would start a second copy of the same session.
+      const dup = ctx.openPane ? ' (second copy)' : '';
+      if (ctx.openPane) {
+        items.push({ type: 'action', action: '0', label: `Switch to it in Herdr (already open in ${ctx.openPane.pane_id})` });
+      }
+      items.push({ type: 'action', action: '4', label: `Resume in a new Herdr pane beside this one${dup}` });
+      const tabWhere = ctx.repoWorkspace ? `the "${ctx.repoWorkspace.label}" workspace` : 'this workspace';
+      items.push({ type: 'action', action: '5', label: `Resume in a new Herdr tab in ${tabWhere}${dup}` });
+      items.push({ type: 'action', action: '6', label: `Resume in a new Herdr workspace${dup}` });
+    }
     items.push({ type: 'action', action: '1', label: 'Resume in this terminal' });
     items.push({ type: 'action', action: '2', label: 'Open in a new terminal' });
   }
@@ -60,7 +84,34 @@ async function enterConfirmMode(state, record) {
   state.confirmIndex = 0;
   state.firstMessage = null;
   state.lastMessage = null;
+  state.herdrCtx = null;
+  state.confirmStatus = null;
   renderConfirm(state);
+
+  if (herdr.isHerdr() && record.pathExists && herdr.agentKindFor(record)) {
+    herdr
+      .contextFor(record)
+      .then((ctx) => {
+        if (state.confirmRecord !== record || state.mode !== 'confirm') return;
+        // Keep the highlighted row on the same item when the Herdr rows appear.
+        const current = state.confirmItems[state.confirmIndex];
+        state.herdrCtx = ctx;
+        state.confirmItems = buildConfirmItems(state);
+        // If the session is already open, highlight "Switch to it" so Enter jumps there.
+        const idx = ctx.openPane
+          ? state.confirmItems.findIndex((it) => it.action === '0')
+          : state.confirmItems.findIndex((it) =>
+              current && (current.type === 'scratchpad' ? it.file === current.file : it.action === current.action)
+            );
+        state.confirmIndex = idx >= 0 ? idx : 0;
+        renderConfirm(state);
+      })
+      .catch((err) => {
+        if (state.confirmRecord !== record || state.mode !== 'confirm') return;
+        state.confirmStatus = `Herdr options unavailable: ${err.message}`;
+        renderConfirm(state);
+      });
+  }
 
   const [first, last] = await Promise.all([firstMessageFor(record), lastMessageFor(record)]);
   // Guard against a stale async result landing after the user already navigated away.
@@ -204,12 +255,12 @@ function render(state) {
   lines.push('');
   lines.push(`${state.filtered.length} session(s)${state.filterText ? ' matched' : ' total'}`);
 
-  process.stdout.write('\x1b[2J\x1b[H' + lines.join('\n') + '\n');
+  process.stdout.write(CLEAR_SCREEN + lines.join('\n') + '\n');
 }
 
 function renderConfirm(state) {
   const record = state.confirmRecord;
-  process.stdout.write('\x1b[2J\x1b[H');
+  process.stdout.write(CLEAR_SCREEN);
   console.log(record.pathExists ? 'RESUME SESSION' : 'ORPHANED SESSION');
   console.log('');
 
@@ -289,6 +340,11 @@ function renderConfirm(state) {
     });
   }
 
+  if (state.confirmStatus) {
+    console.log('');
+    console.log(`  ${state.confirmStatus}`);
+  }
+
   console.log('');
   console.log('  ↑/↓ move, Enter/→ select, Esc/← back to list');
 }
@@ -353,7 +409,7 @@ function highlightMatches(formatted, filterTerm) {
 
 function renderConversation(state) {
   const record = state.conversationRecord;
-  process.stdout.write('\x1b[2J\x1b[H');
+  process.stdout.write(CLEAR_SCREEN);
   console.log(`Full conversation - ${providerLabel(record.provider)}`);
   console.log(`  ${record.cwd}`);
   console.log(`> ${state.conversationFilter}█`);
@@ -435,7 +491,7 @@ function renderConversation(state) {
 
 function renderView(state) {
   const file = state.viewFile;
-  process.stdout.write('\x1b[2J\x1b[H');
+  process.stdout.write(CLEAR_SCREEN);
   console.log(`Viewing: ${file.name}`);
   console.log(`  ${file.path}`);
   console.log('');
@@ -450,10 +506,26 @@ function renderView(state) {
   console.log('[Esc/←] Back to session');
 }
 
+function leaveAltScreen() {
+  if (!inAltScreen) return;
+  inAltScreen = false;
+  process.stdout.write(LEAVE_ALT_SCREEN);
+}
+
+// Hand the console back completely. pause() alone is not enough on Windows:
+// turning raw mode off while reading makes libuv start a line-mode ReadConsole
+// on a background thread, and pause() does not reliably cancel it. That stray
+// read then competes with the child for keystrokes, so the resumed session
+// appears frozen until it gives up. destroy() closes our handle for good.
+function releaseTerminal() {
+  process.stdin.removeAllListeners('keypress');
+  if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  process.stdin.destroy();
+  leaveAltScreen();
+}
+
 function cleanupAndExit(message) {
-  process.stdin.setRawMode(false);
-  process.stdin.pause();
-  process.stdout.write('\x1b[2J\x1b[H');
+  releaseTerminal();
   if (message) console.log(message);
   process.exit(0);
 }
@@ -462,9 +534,18 @@ function resumeHere(record) {
   const resume = resumeArgsFor(record);
   if (!resume) return; // shouldn't happen - buildConfirmItems guards this
 
-  process.stdin.setRawMode(false);
-  process.stdin.pause();
-  process.stdout.write('\x1b[2J\x1b[H');
+  releaseTerminal();
+
+  // Preferred path: the `sessions` PowerShell wrapper sets OMS_RESUME_FILE, we
+  // write the command there and exit, and the wrapper runs it. The resumed
+  // session then owns the console outright, with no Node process in between.
+  const resumeFile = process.env.OMS_RESUME_FILE;
+  if (resumeFile) {
+    fs.writeFileSync(resumeFile, JSON.stringify(resume), 'utf8');
+    process.exit(0);
+  }
+
+  // Fallback (e.g. run via the npm bin without the wrapper): spawn as a child.
   console.log(`Resuming ${record.sessionId} in ${record.cwd} via ${resume.command} ...\n`);
   const res = spawnSync(resume.command, resume.args, {
     cwd: resume.cwd,
@@ -621,7 +702,50 @@ function activateConfirmItem(state, item) {
     render(state);
   } else if (item.action === '3') {
     enterConversationMode(state, record);
+  } else if (item.action === '0') {
+    runHerdrAction(state, record, 'Switching', () =>
+      herdr.focusPane(state.herdrCtx.openPane.pane_id).then(() => `Switched to ${state.herdrCtx.openPane.pane_id}`)
+    );
+  } else if (item.action === '4' || item.action === '5' || item.action === '6') {
+    const where = { 4: 'pane', 5: 'tab', 6: 'workspace' }[item.action];
+    const ctx = state.herdrCtx;
+    runHerdrAction(state, record, 'Opening in Herdr', () =>
+      herdr
+        .openSession(record, resumeArgsFor(record), where, ctx)
+        .then((r) => `Resumed as agent "${r.name}" in ${r.place}`)
+    );
   }
+}
+
+// Herdr launches wait for the agent to come up, which can take several seconds,
+// so they run in the background and report back without blocking the picker.
+function runHerdrAction(state, record, verb, fn) {
+  if (state.herdrBusy) return;
+  state.herdrBusy = true;
+  state.confirmStatus = `${verb}...`;
+  renderConfirm(state);
+  fn()
+    .then((message) => {
+      state.herdrBusy = false;
+      state.statusMessage = message;
+      if (state.mode === 'confirm' && state.confirmRecord === record) {
+        state.mode = 'list';
+        render(state);
+      } else if (state.mode === 'list') {
+        render(state);
+      }
+    })
+    .catch((err) => {
+      state.herdrBusy = false;
+      const message = `Herdr failed: ${err.message}`;
+      if (state.mode === 'confirm' && state.confirmRecord === record) {
+        state.confirmStatus = message;
+        renderConfirm(state);
+      } else {
+        state.statusMessage = message;
+        if (state.mode === 'list') render(state);
+      }
+    });
 }
 
 function handleConfirmKey(state, key, str) {
@@ -648,7 +772,7 @@ function handleConfirmKey(state, key, str) {
     activateConfirmItem(state, state.confirmItems[state.confirmIndex]);
     return;
   }
-  if (str === '1' || str === '2' || str === '3') {
+  if (str && /^[0-6]$/.test(str)) {
     const item = state.confirmItems.find((it) => it.type === 'action' && it.action === str);
     if (item) activateConfirmItem(state, item);
   }
@@ -751,6 +875,12 @@ async function runPicker() {
   process.stdin.setRawMode(true);
   process.stdin.resume();
 
+  process.stdout.write(ENTER_ALT_SCREEN);
+  inAltScreen = true;
+  // Safety net so a crash or unexpected exit never strands the user in the
+  // alternate screen.
+  process.on('exit', leaveAltScreen);
+
   render(state);
 
   process.stdin.on('keypress', (str, key) => {
@@ -772,6 +902,7 @@ async function runPicker() {
 }
 
 runPicker().catch((err) => {
+  leaveAltScreen();
   console.error('picker.js failed:', err.message);
   process.exit(1);
 });

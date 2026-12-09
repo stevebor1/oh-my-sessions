@@ -117,8 +117,57 @@ needed. Open a new terminal and run `oh-my-sessions`.
   five, type to search within the conversation (hides non-matching turns and highlights
   the match in each one shown), `Esc`/`←` back out. A single turn too long for one
   screen is truncated with a marker.
+- `Ctrl+G` shows or folds worker sessions (see below).
 - The picker draws in the terminal's alternate screen, so it leaves nothing in your
   scrollback and your terminal history is back as it was when it exits.
+
+### Worker sessions
+
+A worker session is one started by another session (the lead), for example a brief
+handoff or a dev-team role pane. Workers are folded under their lead: the lead's row
+shows `[+N]`, and `Ctrl+G` lists every worker as its own row.
+
+- **Search still finds workers.** A matching worker is listed indented (`↳`) directly
+  under its lead, and the lead is listed even if only the worker matched.
+- **Worker screen:** shows who started it, with `[7] Go to lead session` and
+  `[3] View full conversation` first. Resume options are still there, below.
+- **Lead screen:** lists the workers it started (newest first); select one to open it.
+  `Esc` steps back through screens you jumped between.
+
+A session counts as a worker when its first message contains one of these:
+
+| Signal | Example | Links to lead? |
+|---|---|---|
+| Lead tag | `[lead-session: 15f63a5c-b08d-43fd-b5dd-47e74214adea]` | Yes |
+| Brief in a Claude Code scratchpad | `...\Temp\claude\<hash>\<lead session id>\scratchpad\brief-x.md` | Yes |
+| dev-team role file | `<repo>/.git/dev-gate/roles/reviewer.md` | No, unless tagged |
+| Any other `*brief*.md` | `docs/brief-ag-5366.md` | No |
+
+A worker whose lead can't be found stays visible in the list. Claude Code records
+prompts sent from another session (for example through Herdr) exactly like typed ones,
+so the first message is the only signal. To link reliably, have the lead add the tag
+to every prompt it sends to a worker, including after a `/clear`, which starts a new
+session. Inside Herdr, a session's own ID is `agent_session.value` in
+`herdr pane current --current`.
+
+### Removed worktrees
+
+Sessions that ran in a git worktree that was later removed (usually after its branch
+merged) are marked `~` instead of `⚠`. The picker works out the main repo from the
+folder layout, and the resume options on their screen run there: `claude --resume`
+works from any folder, keeps the same session ID, and carries on in the new folder.
+
+Recognized layouts, in order:
+
+| Layout | Example | Main repo |
+|---|---|---|
+| `<repo>-worktrees\<name>` | `C:\source\fons-worktrees\FONS-110` | `C:\source\fons` |
+| `.claude\worktrees\<name>` (`claude --worktree`) | `C:\source\fons\.claude\worktrees\x` | `C:\source\fons` |
+| `<repo>-<TICKET>` sibling | `C:\source\fons-FONS-122` | `C:\source\fons` |
+| Worker of a lead session | any | the lead's folder |
+
+A session resumed from the main repo is no longer shown as orphaned. `⚠` is left for
+sessions whose folder is gone with no known repo, such as a repo that was moved.
 
 ### Inside Herdr
 

@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const { loadCache, saveCache, formatSize, MAX_RECENT_MESSAGES } = require('./providers/shared');
 const claudeProvider = require('./providers/claude');
 const grokProvider = require('./providers/grok');
@@ -21,7 +22,84 @@ async function scan() {
   );
 
   saveCache(nextCache);
-  return results.flat();
+  return linkRecords(results.flat());
+}
+
+// Joins worker sessions to the session that started them (see detectSessionLink in
+// providers/shared.js). Sets, on every record:
+//   parent     - the lead session's record, when it was found
+//   workers    - records this session started, newest first
+//   collapsed  - hidden from the list unless workers are shown: a worker whose lead
+//                is in the list (reachable from it), or a dev-team role session.
+//                A brief worker whose lead can't be found stays visible.
+function linkRecords(records) {
+  const byId = new Map(records.map((r) => [String(r.sessionId).toLowerCase(), r]));
+  for (const r of records) {
+    r.parent = null;
+    r.workers = [];
+    r.collapsed = false;
+  }
+  for (const r of records) {
+    if (!r.link) continue;
+    const parent = r.link.parentId ? byId.get(r.link.parentId) : null;
+    if (parent && parent !== r) {
+      r.parent = parent;
+      parent.workers.push(r);
+    }
+    r.collapsed = Boolean(r.parent || r.link.role);
+  }
+  for (const r of records) {
+    if (r.workers.length > 1) r.workers.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  }
+  for (const r of records) {
+    r.worktree = r.pathExists ? null : resolveRemovedWorktree(r);
+  }
+  return records;
+}
+
+// Most orphaned sessions ran in a git worktree that was removed after its branch
+// merged. Work out the main repo so the session can be resumed there (claude --resume
+// works from any folder and keeps the same session ID). Recognized layouts, in order:
+//   <parent>\<repo>-worktrees\<name>\...   (the dev-team convention)
+//   <repo>\.claude\worktrees\<name>\...    (claude --worktree)
+//   <parent>\<repo>-<TICKET-KEY>           (sibling folder, e.g. fons-FONS-122)
+//   a worker's lead session folder          (fallback)
+// Only a main repo folder that still exists counts.
+const TICKET_RE = /\b([A-Za-z][A-Za-z0-9]+-\d+)\b/;
+const WORKTREES_DIR_RE = /^(.*?[\\/])([^\\/]+)-worktrees[\\/]([^\\/]+)/i;
+const CLAUDE_WORKTREE_RE = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/i;
+const SIBLING_TICKET_RE = /^(.*[\\/])([^\\/]+?)-([A-Za-z][A-Za-z0-9]+-\d+[^\\/]*)$/;
+
+function resolveRemovedWorktree(record) {
+  const cwd = String(record.cwd || '').replace(/[\\/]+$/, '');
+  const candidates = [];
+  let m = cwd.match(WORKTREES_DIR_RE);
+  if (m) candidates.push({ mainRepo: m[1] + m[2], name: m[3], via: 'worktrees-folder' });
+  m = cwd.match(CLAUDE_WORKTREE_RE);
+  if (m) candidates.push({ mainRepo: m[1], name: m[2], via: 'claude-worktree' });
+  m = cwd.match(SIBLING_TICKET_RE);
+  if (m) candidates.push({ mainRepo: m[1] + m[2], name: m[2] + '-' + m[3], via: 'sibling' });
+  if (record.parent && record.parent.pathExists && record.parent.cwd !== record.cwd) {
+    candidates.push({ mainRepo: record.parent.cwd, name: cwd.split(/[\\/]/).pop(), via: 'lead' });
+  }
+  const hit = candidates.find((c) => fs.existsSync(c.mainRepo));
+  if (!hit) return null;
+  const ticket = (hit.name.match(TICKET_RE) || cwd.match(TICKET_RE) || [])[1];
+  return { ...hit, ticket: ticket ? ticket.toUpperCase() : null };
+}
+
+// Where resume options should run: the session's own folder, or the main repo when
+// its worktree was removed. Returns null when there's nowhere to resume.
+function resumeTarget(record) {
+  if (record.pathExists) return record;
+  if (record.worktree) return { ...record, cwd: record.worktree.mainRepo, pathExists: true };
+  return null;
+}
+
+function workerLabel(record) {
+  if (!record.link) return null;
+  if (record.link.role) return `dev-team ${record.link.role}`;
+  return 'worker';
 }
 
 function providerFor(record) {
@@ -58,10 +136,12 @@ function listScratchpad(record) {
   return provider.listScratchpad(record);
 }
 
+// The lazy readers below never throw: a session whose files are missing or unreadable
+// shows as empty instead of crashing the picker.
 async function lastMessageFor(record) {
   const provider = providerFor(record);
   if (!provider || !provider.lastMessage) return '';
-  return provider.lastMessage(record);
+  return provider.lastMessage(record).catch(() => '');
 }
 
 // Display-quality version of record.firstMessage (which is flattened/tightly-capped
@@ -69,7 +149,7 @@ async function lastMessageFor(record) {
 async function firstMessageFor(record) {
   const provider = providerFor(record);
   if (!provider || !provider.firstMessage) return '';
-  return provider.firstMessage(record);
+  return provider.firstMessage(record).catch(() => '');
 }
 
 // Every turn (both user and assistant) in the session, oldest to newest - fetched
@@ -77,7 +157,7 @@ async function firstMessageFor(record) {
 async function fullConversationFor(record) {
   const provider = providerFor(record);
   if (!provider || !provider.fullConversation) return [];
-  return provider.fullConversation(record);
+  return provider.fullConversation(record).catch(() => []);
 }
 
 // Two search tiers, both built from fields already sitting in memory from the scan
@@ -151,6 +231,10 @@ module.exports = {
   MAX_SEARCH_DEPTH,
   DEFAULT_SEARCH_DEPTH,
   scan,
+  linkRecords,
+  workerLabel,
+  resolveRemovedWorktree,
+  resumeTarget,
   scoreRecord,
   filterRecords,
   relativeTime,

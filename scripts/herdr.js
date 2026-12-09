@@ -5,6 +5,8 @@
 // this terminal. Everything goes through the `herdr` CLI, which talks to the
 // current session over its socket; no Herdr plugin is needed.
 
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -75,6 +77,39 @@ async function listPanes() {
   return (res && res.result && res.result.panes) || [];
 }
 
+// Herdr's agent_session can be stale: it keeps the first session a pane hosted even
+// after another session takes the pane over (for example `claude --resume` in the same
+// pane). For Claude panes, ask Herdr for the pane's live foreground process and look it
+// up in Claude Code's own registry, ~/.claude/sessions/<pid>.json, which always holds
+// that process's current session ID. Falls back to agent_session when that fails.
+const CLAUDE_SESSIONS_DIR = path.join(os.homedir(), '.claude', 'sessions');
+
+function claudeSessionForPid(pid) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${pid}.json`), 'utf8'));
+    return j.sessionId || null;
+  } catch {
+    return null;
+  }
+}
+
+async function liveSessionId(pane) {
+  const fallback = (pane.agent_session && pane.agent_session.value) || null;
+  if (pane.agent !== 'claude') return fallback;
+  try {
+    const res = await herdr(['pane', 'process-info', '--pane', pane.pane_id]);
+    const info = res && res.result && res.result.process_info;
+    const procs = (info && info.foreground_processes) || [];
+    for (const p of procs) {
+      const id = claudeSessionForPid(p.pid);
+      if (id) return id;
+    }
+  } catch {
+    // fall through
+  }
+  return fallback;
+}
+
 async function listWorkspaces() {
   const res = await herdr(['workspace', 'list']);
   return (res && res.result && res.result.workspaces) || [];
@@ -86,8 +121,10 @@ async function contextFor(record) {
   const [panes, workspaces] = await Promise.all([listPanes(), listWorkspaces()]);
   const currentWorkspace = process.env.HERDR_WORKSPACE_ID || null;
 
-  const openPane =
-    panes.find((p) => p.agent_session && p.agent_session.value === record.sessionId) || null;
+  const agentPanes = panes.filter((p) => p.agent);
+  const liveIds = await Promise.all(agentPanes.map(liveSessionId));
+  const want = String(record.sessionId).toLowerCase();
+  const openPane = agentPanes.find((p, i) => liveIds[i] && liveIds[i].toLowerCase() === want) || null;
 
   // Most panes sit at or under the repo they belong to. Pick the workspace with the
   // most panes in exactly this folder, falling back to panes inside it (worktrees,

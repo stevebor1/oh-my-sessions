@@ -98,12 +98,14 @@ async function scan(cache, nextCache) {
       let sessionFirstMessage;
       let sessionRecentUserTexts;
       let sessionAllUserText;
+      let sessionLink = null;
       if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
         session = cached.session;
         messageCount = cached.messageCount;
         sessionFirstMessage = cached.firstMessage;
         sessionRecentUserTexts = cached.recentUserTexts || [];
         sessionAllUserText = cached.allUserText;
+        sessionLink = cached.link || null;
       } else {
         try {
           session = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -116,6 +118,7 @@ async function scan(cache, nextCache) {
         sessionFirstMessage = summarized.firstMessage;
         sessionRecentUserTexts = summarized.recentUserTexts;
         sessionAllUserText = summarized.allUserText;
+        sessionLink = summarized.link;
       }
       nextCache[cacheKey] = {
         mtimeMs: stat.mtimeMs,
@@ -125,6 +128,7 @@ async function scan(cache, nextCache) {
         firstMessage: sessionFirstMessage,
         recentUserTexts: sessionRecentUserTexts,
         allUserText: sessionAllUserText,
+        link: sessionLink,
       };
 
       if (!session || !session.directory) continue;
@@ -138,6 +142,7 @@ async function scan(cache, nextCache) {
         firstMessage: sessionFirstMessage,
         recentUserTexts: sessionRecentUserTexts,
         allUserText: sessionAllUserText,
+        link: sessionLink,
         messageCount,
         mtimeMs: (session.time && session.time.updated) || stat.mtimeMs,
         pathExists: fs.existsSync(session.directory),

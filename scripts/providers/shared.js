@@ -5,7 +5,7 @@ const path = require('path');
 
 const CACHE_DIR = path.join(__dirname, '..', '..', '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'index.json');
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 8;
 const MAX_USER_TEXT_LEN = 8000;
 // Upper bound on how many trailing messages a record keeps for the fast-search "recent
 // history" window - the picker's adjustable depth is clamped to this. Bounds cache size
@@ -78,16 +78,51 @@ function appendUserText(acc, text) {
 function summarizeUserTexts(texts, excerptLen) {
   let firstMessage = '';
   let allUserText = '';
+  let link = null;
   const recentUserTexts = [];
   for (const text of texts) {
     if (!text) continue;
     const collapsed = collapse(text, excerptLen);
-    if (!firstMessage) firstMessage = collapsed;
+    if (!firstMessage) {
+      firstMessage = collapsed;
+      // Detected from the raw text, not the capped excerpt, so a tag at the end of a
+      // long first prompt still counts.
+      link = detectSessionLink(text);
+    }
     allUserText = appendUserText(allUserText, collapsed);
     recentUserTexts.push(collapsed);
     if (recentUserTexts.length > MAX_RECENT_MESSAGES) recentUserTexts.shift();
   }
-  return { firstMessage, recentUserTexts, allUserText };
+  return { firstMessage, recentUserTexts, allUserText, link };
+}
+
+// Worker sessions: sessions started by another session (a brief handoff, or a
+// dev-team role pane in Herdr). Claude Code records prompts sent through Herdr
+// exactly like typed ones, so the first message's text is the only signal.
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+// Explicit tag a lead session can add to any prompt it sends: [lead-session: <id>]
+const LEAD_TAG_RE = new RegExp(`\\[lead-session:\\s*(${UUID})\\s*\\]`, 'i');
+// Claude Code scratchpads are per session: ...\claude\<hash>\<session id>\scratchpad\.
+// A brief file written there names the session that wrote it.
+const BRIEF_PATH_RE = new RegExp(`[\\\\/]claude[\\\\/][^\\\\/\\s]+[\\\\/](${UUID})[\\\\/]scratchpad[\\\\/][^\\s"'\`]*brief[^\\s"'\`]*\\.md`, 'i');
+// dev-team Herdr role brief: <git-dir>/dev-gate/roles/<role>.md, where the git dir is
+// <repo>/.git, or <repo>/.git/worktrees/<name> when the gate runs in a worktree.
+const ROLE_RE = /[\\/]\.git(?:[\\/]worktrees[\\/][^\\/\s]+)?[\\/]dev-gate[\\/]roles[\\/]([a-z][a-z0-9_-]*)\.md/i;
+// Any other brief file: worker, but no way to tell which session sent it.
+const LOOSE_BRIEF_RE = /[^\s"'`]*brief[^\s"'`]*\.md\b/i;
+
+function detectSessionLink(text) {
+  if (!text) return null;
+  const tag = text.match(LEAD_TAG_RE);
+  const briefPath = text.match(BRIEF_PATH_RE);
+  const role = text.match(ROLE_RE);
+  const parentId = (tag && tag[1]) || (briefPath && briefPath[1]) || null;
+  if (!parentId && !role && !LOOSE_BRIEF_RE.test(text)) return null;
+  return {
+    parentId: parentId ? parentId.toLowerCase() : null,
+    role: role ? role[1].toLowerCase() : null,
+    via: tag ? 'tag' : briefPath ? 'brief' : role ? 'role' : 'brief-unknown',
+  };
 }
 
 module.exports = {
@@ -99,5 +134,6 @@ module.exports = {
   formatSize,
   appendUserText,
   summarizeUserTexts,
+  detectSessionLink,
   MAX_RECENT_MESSAGES,
 };

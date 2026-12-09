@@ -95,6 +95,7 @@ async function scan(cache, nextCache) {
       let firstMessage = '';
       let recentUserTexts = [];
       let allUserText = '';
+      let link = null;
       if (chatStat) {
         const cacheKey = `grok:${chatHistoryPath}`;
         const cached = cache[cacheKey];
@@ -102,14 +103,16 @@ async function scan(cache, nextCache) {
           firstMessage = cached.firstMessage;
           recentUserTexts = cached.recentUserTexts || [];
           allUserText = cached.allUserText;
+          link = cached.link || null;
         } else {
           const texts = await extractUserMessages(chatHistoryPath);
           const summarized = summarizeUserTexts(texts, EXCERPT_LEN);
           firstMessage = summarized.firstMessage;
           recentUserTexts = summarized.recentUserTexts;
           allUserText = summarized.allUserText;
+          link = summarized.link;
         }
-        nextCache[cacheKey] = { mtimeMs: chatStat.mtimeMs, size: chatStat.size, firstMessage, recentUserTexts, allUserText };
+        nextCache[cacheKey] = { mtimeMs: chatStat.mtimeMs, size: chatStat.size, firstMessage, recentUserTexts, allUserText, link };
       }
 
       const parsedTime = Date.parse(summary.last_active_at || summary.updated_at || '');
@@ -124,6 +127,7 @@ async function scan(cache, nextCache) {
         firstMessage,
         recentUserTexts,
         allUserText,
+        link,
         messageCount: summary.num_chat_messages || summary.num_messages || 0,
         mtimeMs,
         pathExists: fs.existsSync(cwd),

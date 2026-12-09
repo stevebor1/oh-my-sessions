@@ -53,6 +53,7 @@ async function parseSession(filePath) {
       continue;
     }
     if (!record.cwd && d.cwd) record.cwd = d.cwd;
+    if (d.cwd) record.lastCwd = d.cwd;
     if (d.gitBranch) record.gitBranch = d.gitBranch;
     if (d.aiTitle) {
       record.aiTitle = d.aiTitle;
@@ -75,6 +76,7 @@ async function parseSession(filePath) {
   record.firstMessage = summary.firstMessage;
   record.recentUserTexts = summary.recentUserTexts;
   record.allUserText = summary.allUserText;
+  record.link = summary.link;
   return record;
 }
 
@@ -121,9 +123,17 @@ async function scan(cache, nextCache) {
 
       if (!parsed.cwd) continue; // no usable data
 
-      const pathExists = fs.existsSync(parsed.cwd);
+      // A session that started in a since-deleted worktree and was later resumed from
+      // the main repo has a newer cwd that still exists; use it so it isn't shown as
+      // orphaned. Otherwise keep the folder it started in.
+      let cwd = parsed.cwd;
+      let pathExists = fs.existsSync(cwd);
+      if (!pathExists && parsed.lastCwd && parsed.lastCwd !== cwd && fs.existsSync(parsed.lastCwd)) {
+        cwd = parsed.lastCwd;
+        pathExists = true;
+      }
       let gitBranch = parsed.gitBranch;
-      if (gitBranch === 'HEAD' && pathExists && !fs.existsSync(path.join(parsed.cwd, '.git'))) {
+      if (gitBranch === 'HEAD' && pathExists && !fs.existsSync(path.join(cwd, '.git'))) {
         // Claude Code records "HEAD" even for non-git folders; only trust it when a .git actually exists.
         gitBranch = null;
       }
@@ -131,13 +141,17 @@ async function scan(cache, nextCache) {
       records.push({
         provider: 'claude',
         sessionId,
-        cwd: parsed.cwd,
+        cwd,
         gitBranch,
         aiTitle: parsed.aiTitle,
         aiTitleHistory: parsed.aiTitleHistory,
         firstMessage: parsed.firstMessage,
         recentUserTexts: parsed.recentUserTexts,
         allUserText: parsed.allUserText,
+        link: parsed.link || null,
+        // Where the transcript really is. Don't rebuild it from cwd: cwd can point at
+        // the main repo for a session that started in a since-removed worktree.
+        transcriptPath: filePath,
         messageCount: parsed.messageCount,
         mtimeMs: stat.mtimeMs,
         pathExists,
@@ -152,12 +166,13 @@ function resumeArgs(record) {
   return { command: 'claude', args: ['--resume', record.sessionId], cwd: record.cwd };
 }
 
+// claude --resume <id> works from any folder, even after the original one is deleted:
+// the session keeps its ID and history and carries on in the new folder (checked on
+// Claude Code 2.1.333). So recovery is just resuming from wherever the code is now.
 function orphanHint(record) {
   return [
-    `New-Item -ItemType Directory -Force -Path "${record.cwd}"`,
-    `cd "${record.cwd}"`,
+    'cd "<the folder where this code lives now>"',
     `claude --resume ${record.sessionId}`,
-    'Inside the session, run: /cd <path-to-where-you-actually-moved-it>',
   ];
 }
 
@@ -165,28 +180,41 @@ function encodePath(p) {
   return p.replace(/[:\\]/g, '-');
 }
 
+function transcriptPathFor(record) {
+  return record.transcriptPath || path.join(PROJECTS_DIR, encodePath(record.cwd), `${record.sessionId}.jsonl`);
+}
+
+// Reads a session's transcript line by line. A missing or unreadable file yields
+// nothing instead of throwing, so one bad session can't crash the picker.
+async function readTranscript(record, onEntry) {
+  try {
+    const rl = readline.createInterface({
+      input: fs.createReadStream(transcriptPathFor(record), { encoding: 'utf8' }),
+      crlfDelay: Infinity,
+    });
+    for await (const line of rl) {
+      if (!line) continue;
+      let d;
+      try {
+        d = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      onEntry(d);
+    }
+  } catch {
+    // missing or unreadable transcript: keep whatever was read
+  }
+}
+
 // Lazy, uncached, full-file read - only called on demand for one specific session
 // (e.g. opening its confirm/detail screen), not during the bulk scan.
 async function extractUserMessagesForRecord(record) {
-  const filePath = path.join(PROJECTS_DIR, encodePath(record.cwd), `${record.sessionId}.jsonl`);
   const texts = [];
-  let rl;
-  try {
-    rl = readline.createInterface({ input: fs.createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
-  } catch {
-    return texts;
-  }
-  for await (const line of rl) {
-    if (!line) continue;
-    let d;
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue;
-    }
+  await readTranscript(record, (d) => {
     const text = extractUserMessageText(d);
     if (text) texts.push(text);
-  }
+  });
   return texts;
 }
 
@@ -203,52 +231,52 @@ async function lastMessage(record) {
 // Lazy, uncached, full-file read - both sides of the conversation this time (not just
 // user prompts), for the confirm screen's "view full conversation" action.
 async function fullConversation(record) {
-  const filePath = path.join(PROJECTS_DIR, encodePath(record.cwd), `${record.sessionId}.jsonl`);
   const turns = [];
-  let rl;
-  try {
-    rl = readline.createInterface({ input: fs.createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
-  } catch {
-    return turns;
-  }
-  for await (const line of rl) {
-    if (!line) continue;
-    let d;
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (d.isMeta || d.isSidechain || !d.message) continue;
+  await readTranscript(record, (d) => {
+    if (d.isMeta || d.isSidechain || !d.message) return;
+    const text = extractText(d.message.content).trim();
     if (d.message.role === 'user') {
-      const text = extractText(d.message.content).trim();
-      if (!text || BOILERPLATE_RE.test(text)) continue;
+      if (!text || BOILERPLATE_RE.test(text)) return;
       turns.push({ role: 'user', text: trimForDisplay(text) });
     } else if (d.message.role === 'assistant') {
-      const text = extractText(d.message.content).trim();
-      if (!text) continue; // pure tool-call turns have no text content - skip, not a conversational turn
+      if (!text) return; // pure tool-call turns have no text content - not a conversational turn
       turns.push({ role: 'assistant', text: trimForDisplay(text) });
     }
-  }
+  });
   return turns;
 }
 
-function scratchpadDir(record) {
-  return path.join(os.tmpdir(), 'claude', encodePath(record.cwd), record.sessionId, 'scratchpad');
+// Scratchpads live in <temp>/claude/<hash>/<session id>/scratchpad on current Claude
+// Code versions, and under an encoded project path on older ones. A session resumed
+// from another folder can have more than one, so collect them all.
+function scratchpadDirs(record) {
+  const root = path.join(os.tmpdir(), 'claude');
+  let parents;
+  try {
+    parents = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory());
+  } catch {
+    return [];
+  }
+  return parents
+    .map((e) => path.join(root, e.name, record.sessionId, 'scratchpad'))
+    .filter((dir) => fs.existsSync(dir));
 }
 
 function listScratchpad(record) {
-  const dir = scratchpadDir(record);
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return null; // no scratchpad for this session
+  const dirs = scratchpadDirs(record);
+  if (!dirs.length) return null; // no scratchpad for this session
+  const entries = [];
+  for (const dir of dirs) {
+    try {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) entries.push({ e, dir });
+    } catch {
+      // unreadable folder - skip it
+    }
   }
 
   return entries
-    .filter((e) => e.isFile() && SCRATCHPAD_EXT.test(e.name))
-    .map((e) => {
+    .filter(({ e }) => e.isFile() && SCRATCHPAD_EXT.test(e.name))
+    .map(({ e, dir }) => {
       const filePath = path.join(dir, e.name);
       let size = 0;
       let preview = '';

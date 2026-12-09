@@ -16,6 +16,7 @@ const {
   listScratchpad,
   formatSize,
   resumeArgsFor,
+  resumeTarget,
   orphanHintFor,
   firstMessageFor,
   lastMessageFor,
@@ -26,14 +27,59 @@ const {
 const herdr = require('./herdr');
 
 // The picker draws in the terminal's alternate screen buffer so its redraws never
-// land in the user's scrollback. Clearing with "home + erase below" rather than
-// ESC[2J matters too: Windows Terminal pushes the whole screen into scrollback on
-// ESC[2J, and a large scrollback makes the next full-screen app (claude --resume)
-// stall the terminal while it redraws.
+// land in the user's scrollback. Never ESC[2J: Windows Terminal pushes the whole
+// screen into scrollback on it, and a large scrollback makes the next full-screen
+// app (claude --resume) stall the terminal while it redraws.
 const ENTER_ALT_SCREEN = '\x1b[?1049h';
 const LEAVE_ALT_SCREEN = '\x1b[?1049l';
-const CLEAR_SCREEN = '\x1b[H\x1b[J';
+// Synchronized output: the terminal holds the frame until it is complete. Terminals
+// that don't support it ignore these.
+const SYNC_START = '\x1b[?2026h';
+const SYNC_END = '\x1b[?2026l';
+const ERASE_LINE_END = '\x1b[K';
+const ERASE_BELOW = '\x1b[J';
+const CURSOR_HOME = '\x1b[H';
 let inAltScreen = false;
+
+// Draws one screen without flicker. Clearing first and then printing line by line
+// shows a blank screen between the two, which reads as flicker on every keypress.
+// Instead, collect everything the draw function prints, then overwrite the old
+// frame in place in a single write: home the cursor, end each line with "erase to
+// end of line", and erase whatever is left below.
+function paintFrame(draw) {
+  const chunks = [];
+  const stdout = process.stdout;
+  const realWrite = stdout.write;
+  stdout.write = (chunk, encoding, cb) => {
+    chunks.push(String(chunk));
+    const done = typeof encoding === 'function' ? encoding : cb;
+    if (typeof done === 'function') done();
+    return true;
+  };
+  try {
+    draw();
+  } finally {
+    stdout.write = realWrite;
+  }
+  const body = chunks.join('').replace(/\r?\n/g, `${ERASE_LINE_END}\n`);
+  realWrite.call(stdout, SYNC_START + CURSOR_HOME + body + ERASE_LINE_END + ERASE_BELOW + SYNC_END);
+}
+
+function render(state) {
+  paintFrame(() => drawList(state));
+}
+
+function renderConfirm(state) {
+  paintFrame(() => drawConfirm(state));
+}
+
+function renderConversation(state) {
+  paintFrame(() => drawConversation(state));
+}
+
+function renderView(state) {
+  paintFrame(() => drawView(state));
+}
 
 const HEAVY_MESSAGE_THRESHOLD = 150;
 const HEAVY_TAG = '[!]';
@@ -44,20 +90,75 @@ function truncate(str, len) {
   return str.length > len ? str.slice(0, len - 1) + '…' : str;
 }
 
+// Worker sessions (see linkRecords in lib.js) are folded under their lead session
+// unless Ctrl+G shows them. Searching still looks inside workers: a matching worker
+// is listed, indented, directly under its lead, and the lead is listed even when
+// only its worker matched. state.indented marks those worker rows for renderRow.
 function computeFiltered(records, state) {
   const base = state.pathFilter ? records.filter((r) => r.cwd === state.pathFilter) : records;
-  return filterRecords(base, state.filterText, state.sortMode, { expanded: state.expandedSearch, depth: state.searchDepth });
+  const matched = filterRecords(base, state.filterText, state.sortMode, { expanded: state.expandedSearch, depth: state.searchDepth });
+  state.indented = new Set();
+  if (state.showWorkers) return matched;
+  if (!state.filterText.trim()) return matched.filter((r) => !r.collapsed);
+
+  // Group in rank order: each lead appears once, at the rank of its best match
+  // (itself or a worker), followed by its matching workers.
+  const groups = new Map();
+  for (const r of matched) {
+    const lead = r.collapsed && r.parent ? r.parent : r;
+    if (!groups.has(lead)) groups.set(lead, []);
+    if (lead !== r) groups.get(lead).push(r);
+  }
+  const out = [];
+  for (const [lead, workers] of groups) {
+    out.push(lead);
+    for (const w of workers) {
+      out.push(w);
+      state.indented.add(w);
+    }
+  }
+  return out;
 }
+
+const MAX_WORKER_ROWS = 15;
 
 function buildConfirmItems(state) {
   const record = state.confirmRecord;
   const items = [];
+  const isWorker = Boolean(record.link);
+
+  // A worker is mostly opened to read it, not resume it: lead with its lead session
+  // and its conversation, and keep the resume options below.
+  if (isWorker) {
+    if (record.parent) {
+      items.push({ type: 'action', action: '7', label: `Go to lead session: ${record.parent.aiTitle || record.parent.sessionId}` });
+    }
+    items.push({ type: 'action', action: '3', label: 'View full conversation' });
+  }
   if (state.scratchpadFiles && state.scratchpadFiles.length) {
     state.scratchpadFiles.slice(0, MAX_SCRATCHPAD_ROWS).forEach((file) => items.push({ type: 'scratchpad', file }));
   }
-  if (record.pathExists && resumeArgsFor(record)) {
+  pushResumeItems(state, record, items);
+  if (!isWorker) items.push({ type: 'action', action: '3', label: 'View full conversation' });
+
+  if (record.workers && record.workers.length) {
+    record.workers.slice(0, MAX_WORKER_ROWS).forEach((worker) => items.push({ type: 'worker', record: worker }));
+  }
+  return items;
+}
+
+// Resume options run in the session's own folder, or in the main repo when its
+// worktree was removed (see resumeTarget in lib.js); the labels say which.
+function pushResumeItems(state, record, items) {
+  const target = resumeTarget(record);
+  if (target && resumeArgsFor(target)) {
     const ctx = state.herdrCtx;
-    if (ctx && herdr.agentKindFor(record)) {
+    const inRepo = target !== record ? ` in ${target.cwd}` : '';
+    if (inRepo) {
+      items.push({ type: 'action', action: '1', label: `Resume in this terminal${inRepo}` });
+      items.push({ type: 'action', action: '2', label: `Open in a new terminal${inRepo}` });
+    }
+    if (ctx && herdr.agentKindFor(target)) {
       // Already running somewhere in Herdr: offer to jump there first, and flag that
       // the other options would start a second copy of the same session.
       const dup = ctx.openPane ? ' (second copy)' : '';
@@ -69,11 +170,11 @@ function buildConfirmItems(state) {
       items.push({ type: 'action', action: '5', label: `Resume in a new Herdr tab in ${tabWhere}${dup}` });
       items.push({ type: 'action', action: '6', label: `Resume in a new Herdr workspace${dup}` });
     }
-    items.push({ type: 'action', action: '1', label: 'Resume in this terminal' });
-    items.push({ type: 'action', action: '2', label: 'Open in a new terminal' });
+    if (!inRepo) {
+      items.push({ type: 'action', action: '1', label: 'Resume in this terminal' });
+      items.push({ type: 'action', action: '2', label: 'Open in a new terminal' });
+    }
   }
-  items.push({ type: 'action', action: '3', label: 'View full conversation' });
-  return items;
 }
 
 async function enterConfirmMode(state, record) {
@@ -88,17 +189,19 @@ async function enterConfirmMode(state, record) {
   state.confirmStatus = null;
   renderConfirm(state);
 
-  if (herdr.isHerdr() && record.pathExists && herdr.agentKindFor(record)) {
+  const target = resumeTarget(record);
+  if (herdr.isHerdr() && target && herdr.agentKindFor(record)) {
     herdr
-      .contextFor(record)
+      .contextFor(target)
       .then((ctx) => {
         if (state.confirmRecord !== record || state.mode !== 'confirm') return;
         // Keep the highlighted row on the same item when the Herdr rows appear.
         const current = state.confirmItems[state.confirmIndex];
         state.herdrCtx = ctx;
         state.confirmItems = buildConfirmItems(state);
-        // If the session is already open, highlight "Switch to it" so Enter jumps there.
-        const idx = ctx.openPane
+        // If the session is already open, highlight "Switch to it" so Enter jumps there
+        // (not for workers, which keep "Go to lead" / "View" on top).
+        const idx = ctx.openPane && !record.link
           ? state.confirmItems.findIndex((it) => it.action === '0')
           : state.confirmItems.findIndex((it) =>
               current && (current.type === 'scratchpad' ? it.file === current.file : it.action === current.action)
@@ -135,6 +238,7 @@ const PROVIDER_COLORS = {
   opencode: '\x1b[38;2;100;200;140m', // green
 };
 const ORPHAN_COLOR = '\x1b[38;2;230;80;80m'; // red
+const WORKTREE_COLOR = '\x1b[38;2;220;170;60m'; // amber
 const HEAVY_COLOR = '\x1b[38;2;230;180;70m'; // amber
 
 function colorize(text, color) {
@@ -199,16 +303,31 @@ function buildLegend(records) {
     .join('   ');
 }
 
-function renderRow(record, selected, cols) {
-  const orphanFlagPlain = record.pathExists ? '  ' : '⚠ ';
-  const orphanFlag = record.pathExists ? orphanFlagPlain : colorize(orphanFlagPlain, ORPHAN_COLOR);
+// Title prefix showing how a session relates to others: "↳ " for a worker (plus its
+// dev-team role), "[+N] " for a lead with N workers folded under it.
+function relationPrefix(record, indented) {
+  if (record.link && (indented || record.parent || record.link.role)) {
+    const pad = indented ? '  ' : '';
+    return `${pad}↳ ${record.link.role ? `${record.link.role}: ` : ''}`;
+  }
+  if (record.workers && record.workers.length) return `[+${record.workers.length}] `;
+  return '';
+}
+
+function renderRow(record, selected, cols, indented = false) {
+  // '~' = its worktree was removed but the main repo is known (resumable there);
+  // '⚠' = folder gone and nowhere known to resume.
+  const orphanFlagPlain = record.pathExists ? '  ' : record.worktree ? '~ ' : '⚠ ';
+  const orphanFlag = record.pathExists
+    ? orphanFlagPlain
+    : colorize(orphanFlagPlain, record.worktree ? WORKTREE_COLOR : ORPHAN_COLOR);
   const time = relativeTime(record.mtimeMs).padEnd(8);
   const heavyTagPlain = (record.messageCount > HEAVY_MESSAGE_THRESHOLD ? HEAVY_TAG : '').padEnd(HEAVY_TAG.length);
   const heavyTag = record.messageCount > HEAVY_MESSAGE_THRESHOLD ? colorize(heavyTagPlain, HEAVY_COLOR) : heavyTagPlain;
   const providerColPlain = providerGlyph(record.provider).padEnd(PROVIDER_GLYPH_WIDTH);
   const providerCol = colorize(providerColPlain, PROVIDER_COLORS[record.provider] || '');
   const branchSegment = SHOW_BRANCH ? `${truncate(record.gitBranch || '-', BRANCH_WIDTH).padEnd(BRANCH_WIDTH)} ` : '';
-  const title = record.aiTitle || record.firstMessage || '(no message)';
+  const title = relationPrefix(record, indented) + (record.aiTitle || record.firstMessage || '(no message)');
 
   const fixedWidth = orphanFlagPlain.length + time.length + 1 + HEAVY_TAG.length + 1 + PROVIDER_GLYPH_WIDTH + 1 + branchSegment.length;
   const remaining = Math.max(20, cols - fixedWidth);
@@ -222,7 +341,7 @@ function renderRow(record, selected, cols) {
   return selected ? `\x1b[7m${line}\x1b[0m` : line;
 }
 
-function render(state) {
+function drawList(state) {
   const cols = process.stdout.columns || 100;
   const rows = process.stdout.rows || 24;
   const visibleRows = Math.max(5, rows - 8);
@@ -236,7 +355,7 @@ function render(state) {
 
   const lines = [];
   lines.push(`Sessions — type to filter, ↑/↓ move, → filter by path/select, ← back, Enter select, Tab sort:${state.sortMode}, Esc/Ctrl+C quit`);
-  lines.push(`Ctrl+F search:${searchModeLabel} (Ctrl+↑/↓ adjust depth)`);
+  lines.push(`Ctrl+F search:${searchModeLabel} (Ctrl+↑/↓ adjust depth), Ctrl+G workers:${state.showWorkers ? 'shown' : 'folded'}`);
   lines.push(state.legendLine);
   lines.push(`> ${state.filterText}█`);
   if (state.pathFilter) lines.push(`Filtered to path: ${state.pathFilter}  (Esc clears this filter)`);
@@ -249,19 +368,21 @@ function render(state) {
   }
   visible.forEach((r, i) => {
     const idx = state.viewOffset + i;
-    lines.push(renderRow(r, idx === state.selectedIndex, cols));
+    lines.push(renderRow(r, idx === state.selectedIndex, cols, state.indented && state.indented.has(r)));
   });
 
   lines.push('');
   lines.push(`${state.filtered.length} session(s)${state.filterText ? ' matched' : ' total'}`);
 
-  process.stdout.write(CLEAR_SCREEN + lines.join('\n') + '\n');
+  process.stdout.write(lines.join('\n') + '\n');
 }
 
-function renderConfirm(state) {
+function drawConfirm(state) {
   const record = state.confirmRecord;
-  process.stdout.write(CLEAR_SCREEN);
-  console.log(record.pathExists ? 'RESUME SESSION' : 'ORPHANED SESSION');
+  const worker = record.link ? 'WORKER ' : '';
+  let heading = `${worker || 'RESUME '}SESSION`;
+  if (!record.pathExists) heading = record.worktree ? `${worker}SESSION (WORKTREE REMOVED)` : `ORPHANED ${worker}SESSION`;
+  console.log(heading);
   console.log('');
 
   const heavyNote = record.messageCount > HEAVY_MESSAGE_THRESHOLD ? '  [!] heavy' : '';
@@ -273,6 +394,15 @@ function renderConfirm(state) {
     ['Messages', `${record.messageCount}${heavyNote}`],
   ];
   if (SHOW_BRANCH) rows.splice(4, 0, ['Branch', record.gitBranch || '-']);
+  if (record.link) {
+    if (record.link.role) rows.push(['Role', `dev-team ${record.link.role}`]);
+    let startedBy;
+    if (record.parent) startedBy = `"${record.parent.aiTitle || '(untitled)'}" (${record.parent.sessionId.slice(0, 8)}, ${relativeTime(record.parent.mtimeMs)})`;
+    else if (record.link.parentId) startedBy = `${record.link.parentId.slice(0, 8)} (session not found)`;
+    else startedBy = 'unknown (no lead-session tag or brief path)';
+    rows.push(['Started by', startedBy]);
+  }
+  if (record.workers && record.workers.length) rows.push(['Workers', String(record.workers.length)]);
   const labelWidth = Math.max(...rows.map(([label]) => label.length));
   rows.forEach(([label, value]) => {
     console.log(`  ${(label + ':').padEnd(labelWidth + 2)}${value}`);
@@ -298,20 +428,20 @@ function renderConfirm(state) {
     console.log('  Scratchpad: none found');
   } else if (!state.scratchpadFiles.length) {
     console.log('  Scratchpad: empty (no .md/.txt files)');
-  } else {
-    const count = state.scratchpadFiles.length;
-    console.log(`  Scratchpad (${count} file${count === 1 ? '' : 's'}):`);
-    if (count > MAX_SCRATCHPAD_ROWS) {
-      console.log(`    (showing first ${MAX_SCRATCHPAD_ROWS}, ${count - MAX_SCRATCHPAD_ROWS} more not shown)`);
-    }
   }
+  // (A scratchpad with files gets its heading inline, above its rows - see below.)
 
-  if (!record.pathExists) {
+  if (!record.pathExists && record.worktree) {
+    const wt = record.worktree;
+    console.log('');
+    console.log(`  Its worktree${wt.ticket ? ` for ${wt.ticket}` : ''} was removed, usually after its branch merged.`);
+    console.log(`  Resume options below run in the main repo, ${wt.mainRepo}, and continue the same session.`);
+  } else if (!record.pathExists) {
     console.log('');
     console.log('  Original folder no longer exists at that path.');
     const hint = orphanHintFor(record);
     if (hint) {
-      console.log('  Recovery (unverified - test on a low-stakes session first):');
+      console.log(record.provider === 'claude' ? '  Recovery:' : '  Recovery (unverified - test on a low-stakes session first):');
       hint.forEach((line, i) => console.log(`    ${i + 1}. ${line}`));
     } else {
       console.log(`  No known recovery procedure for ${providerLabel(record.provider)} yet.`);
@@ -328,11 +458,31 @@ function renderConfirm(state) {
   } else {
     state.confirmItems.forEach((item, i) => {
       const selected = i === state.confirmIndex;
+      const prev = state.confirmItems[i - 1];
+      // Group headings, printed where each group starts.
+      if (item.type !== (prev && prev.type)) {
+        if (prev) console.log('');
+        if (item.type === 'scratchpad') {
+          const count = state.scratchpadFiles.length;
+          console.log(`  Scratchpad (${count} file${count === 1 ? '' : 's'}):`);
+          if (count > MAX_SCRATCHPAD_ROWS) {
+            console.log(`    (showing first ${MAX_SCRATCHPAD_ROWS}, ${count - MAX_SCRATCHPAD_ROWS} more not shown)`);
+          }
+        } else if (item.type === 'worker') {
+          const count = record.workers.length;
+          const more = count > MAX_WORKER_ROWS ? `, newest ${MAX_WORKER_ROWS} shown` : '';
+          console.log(`  Workers this session started (${count}${more}):`);
+        }
+      }
       let line;
       if (item.type === 'scratchpad') {
         const sizeStr = formatSize(item.file.size).padStart(8);
         const previewStr = item.file.preview ? `  ${item.file.preview}` : '';
         line = `    ${sizeStr}  ${item.file.name}${previewStr}`;
+      } else if (item.type === 'worker') {
+        const w = item.record;
+        const role = w.link && w.link.role ? `${w.link.role}: ` : '';
+        line = `    ${relativeTime(w.mtimeMs).padEnd(8)} ${role}${truncate(w.aiTitle || w.firstMessage || '(no message)', 70)}`;
       } else {
         line = `  [${item.action}] ${item.label}`;
       }
@@ -407,9 +557,8 @@ function highlightMatches(formatted, filterTerm) {
   return formatted.replace(re, (m) => `${HIGHLIGHT_ON}${m}${HIGHLIGHT_OFF}`);
 }
 
-function renderConversation(state) {
+function drawConversation(state) {
   const record = state.conversationRecord;
-  process.stdout.write(CLEAR_SCREEN);
   console.log(`Full conversation - ${providerLabel(record.provider)}`);
   console.log(`  ${record.cwd}`);
   console.log(`> ${state.conversationFilter}█`);
@@ -489,9 +638,8 @@ function renderConversation(state) {
   console.log('↑/↓ scroll  PageUp/PageDown jump  type to search  Esc/← back to session');
 }
 
-function renderView(state) {
+function drawView(state) {
   const file = state.viewFile;
-  process.stdout.write(CLEAR_SCREEN);
   console.log(`Viewing: ${file.name}`);
   console.log(`  ${file.path}`);
   console.log('');
@@ -574,6 +722,7 @@ function openNewTerminal(record) {
 
 async function handleListKey(state, records, key, str) {
   state.statusMessage = null;
+  state.confirmStack = [];
 
   if (key.name === 'escape') {
     if (state.pathFilter) {
@@ -586,6 +735,14 @@ async function handleListKey(state, records, key, str) {
       return;
     }
     cleanupAndExit();
+    return;
+  }
+  if (key.ctrl && key.name === 'g') {
+    state.showWorkers = !state.showWorkers;
+    state.filtered = computeFiltered(records, state);
+    state.selectedIndex = 0;
+    state.viewOffset = 0;
+    render(state);
     return;
   }
   if (key.ctrl && key.name === 'f') {
@@ -692,13 +849,22 @@ function activateConfirmItem(state, item) {
     renderView(state);
     return;
   }
+  if (item.type === 'worker' || item.action === '7') {
+    // Jump between a lead and its workers; Esc steps back to this screen.
+    state.confirmStack.push(record);
+    enterConfirmMode(state, item.type === 'worker' ? item.record : record.parent);
+    return;
+  }
+
+  // Where resume actions run: the session's folder, or the main repo for a removed worktree.
+  const target = resumeTarget(record) || record;
 
   if (item.action === '1') {
-    resumeHere(record);
+    resumeHere(target);
   } else if (item.action === '2') {
-    openNewTerminal(record);
+    openNewTerminal(target);
     state.mode = 'list';
-    state.statusMessage = `Opened a new terminal for: ${record.cwd}`;
+    state.statusMessage = `Opened a new terminal for: ${target.cwd}`;
     render(state);
   } else if (item.action === '3') {
     enterConversationMode(state, record);
@@ -711,7 +877,7 @@ function activateConfirmItem(state, item) {
     const ctx = state.herdrCtx;
     runHerdrAction(state, record, 'Opening in Herdr', () =>
       herdr
-        .openSession(record, resumeArgsFor(record), where, ctx)
+        .openSession(target, resumeArgsFor(target), where, ctx)
         .then((r) => `Resumed as agent "${r.name}" in ${r.place}`)
     );
   }
@@ -750,6 +916,10 @@ function runHerdrAction(state, record, verb, fn) {
 
 function handleConfirmKey(state, key, str) {
   if (key.name === 'escape' || key.name === 'left') {
+    if (state.confirmStack.length) {
+      enterConfirmMode(state, state.confirmStack.pop());
+      return;
+    }
     state.mode = 'list';
     render(state);
     return;
@@ -772,7 +942,7 @@ function handleConfirmKey(state, key, str) {
     activateConfirmItem(state, state.confirmItems[state.confirmIndex]);
     return;
   }
-  if (str && /^[0-6]$/.test(str)) {
+  if (str && /^[0-7]$/.test(str)) {
     const item = state.confirmItems.find((it) => it.type === 'action' && it.action === str);
     if (item) activateConfirmItem(state, item);
   }
@@ -854,7 +1024,11 @@ async function runPicker() {
     searchDepth: DEFAULT_SEARCH_DEPTH,
     pathFilter: null,
     legendLine: buildLegend(records),
-    filtered: filterRecords(records, '', 'recency'),
+    filtered: [],
+    showWorkers: false,
+    indented: new Set(),
+    // Confirm screens reached by jumping lead <-> worker, so Esc steps back through them.
+    confirmStack: [],
     selectedIndex: 0,
     viewOffset: 0,
     mode: 'list',
@@ -880,6 +1054,8 @@ async function runPicker() {
   // Safety net so a crash or unexpected exit never strands the user in the
   // alternate screen.
   process.on('exit', leaveAltScreen);
+
+  state.filtered = computeFiltered(records, state);
 
   render(state);
 

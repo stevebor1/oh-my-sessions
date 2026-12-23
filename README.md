@@ -4,7 +4,7 @@ A terminal session finder/resumer for AI coding CLIs. Scans each tool's local se
 storage, lets you fuzzy-search across every prompt in every session (not just the
 title or first message), and resumes directly from an interactive picker.
 
-![oh-my-sessions: browsing, folding worker sessions, searching, and opening a session](https://raw.githubusercontent.com/stevebor1/oh-my-sessions/master/docs/demo.svg)
+![oh-my-sessions: browsing, folding worker sessions, searching, and opening a session](docs/demo.svg)
 
 <sub>All sessions in these images are made-up demo data.</sub>
 
@@ -118,7 +118,7 @@ needed. Open a new terminal and run `oh-my-sessions`.
 - On the confirm screen: resume in this terminal, open in a new terminal, view the full
   conversation, or browse the session's scratchpad (`.md`/`.txt` files only)
 
-  ![Session screen with its scratchpad files, resume options and workers](https://raw.githubusercontent.com/stevebor1/oh-my-sessions/master/docs/screens/session.svg)
+  ![Session screen with its scratchpad files, resume options and workers](docs/screens/session.svg)
 
 - Inside the full conversation view: `↑`/`↓` scroll one turn, `PageUp`/`PageDown` jump
   five, type to search within the conversation (hides non-matching turns and highlights
@@ -138,7 +138,7 @@ worker as its own row.
 - **Search still finds workers.** A matching worker is listed indented (`↳`) directly
   under its lead, and the lead is listed even if only the worker matched.
 
-  ![Searching for "review" finds a folded worker and lists it under its lead](https://raw.githubusercontent.com/stevebor1/oh-my-sessions/master/docs/screens/search.svg)
+  ![Searching for "review" finds a folded worker and lists it under its lead](docs/screens/search.svg)
 
 - **Worker screen:** shows who started it, with `[7] Go to lead session` and
   `[3] View full conversation` first. Resume options are still there, below.
@@ -178,7 +178,7 @@ Recognized layouts, in order:
 | `<repo>-<TICKET>` sibling | `C:\source\fons-FONS-122` | `C:\source\fons` |
 | Worker of a lead session | any | the lead's folder |
 
-![A session from a removed worktree, with resume options in the main repo](https://raw.githubusercontent.com/stevebor1/oh-my-sessions/master/docs/screens/worktree.svg)
+![A session from a removed worktree, with resume options in the main repo](docs/screens/worktree.svg)
 
 A session resumed from the main repo is no longer shown as orphaned. `⚠` is left for
 sessions whose folder is gone with no known repo, such as a repo that was moved.

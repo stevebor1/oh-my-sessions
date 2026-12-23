@@ -166,9 +166,10 @@ function pushResumeItems(state, record, items) {
         items.push({ type: 'action', action: '0', label: `Switch to it in Herdr (already open in ${ctx.openPane.pane_id})` });
       }
       items.push({ type: 'action', action: '4', label: `Resume in a new Herdr pane beside this one${dup}` });
-      const tabWhere = ctx.repoWorkspace ? `the "${ctx.repoWorkspace.label}" workspace` : 'this workspace';
+      const ws = herdr.workspaceWord();
+      const tabWhere = ctx.repoWorkspace ? `the "${ctx.repoWorkspace.label}" ${ws}` : `this ${ws}`;
       items.push({ type: 'action', action: '5', label: `Resume in a new Herdr tab in ${tabWhere}${dup}` });
-      items.push({ type: 'action', action: '6', label: `Resume in a new Herdr workspace${dup}` });
+      items.push({ type: 'action', action: '6', label: `Resume in a new Herdr ${ws}${dup}` });
     }
     if (!inRepo) {
       items.push({ type: 'action', action: '1', label: 'Resume in this terminal' });
@@ -878,7 +879,7 @@ function activateConfirmItem(state, item) {
     runHerdrAction(state, record, 'Opening in Herdr', () =>
       herdr
         .openSession(target, resumeArgsFor(target), where, ctx)
-        .then((r) => `Resumed as agent "${r.name}" in ${r.place}`)
+        .then((r) => (r.name ? `Resumed as agent "${r.name}" in ${r.place}` : `Resumed in ${r.place}`))
     );
   }
 }

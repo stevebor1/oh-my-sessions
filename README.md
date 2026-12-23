@@ -191,22 +191,26 @@ sessions whose folder is gone with no known repo, such as a repo that was moved.
 
 ### Inside Herdr
 
-When `sessions` runs in a [Herdr](https://herdr.dev/) pane
-(`HERDR_ENV=1`), the confirm screen adds Herdr options for Claude Code, Grok and
-OpenCode sessions:
+When `sessions` runs inside [Herdr](https://herdr.dev/), either the Herdr App or the
+Herdr TUI, the confirm screen adds Herdr options for Claude Code, Grok and OpenCode
+sessions. The App calls workspaces "spaces", and the labels follow suit.
 
-- `[0]` **Switch to it in Herdr**: shown when the session is already running in a Herdr
-  pane in any workspace. It's highlighted by default, so `Enter` jumps straight there
+- `[0]` **Switch to it in Herdr**: shown when the session is already running in Herdr,
+  in any workspace. It's highlighted by default, so `Enter` jumps straight there
   instead of opening a duplicate.
-- `[4]` **New Herdr pane** beside the picker. The picker keeps focus, so you can open
-  several sessions in a row.
-- `[5]` **New Herdr tab** in the workspace that already holds that repo (matched by the
-  folders of its panes), or the current workspace if none does.
-- `[6]` **New Herdr workspace**, labeled with the repo folder name.
+- `[4]` **New Herdr pane** beside the picker.
+- `[5]` **New Herdr tab** in the workspace that already holds that repo (matched by its
+  folder and the folders of its terminals), or the current workspace if none does.
+- `[6]` **New Herdr workspace**, named after the repo folder.
 
-Sessions are started with `herdr agent start`, so each one appears in Herdr as a named
-agent (the session title plus part of its ID). No Herdr plugin is required; the picker
-uses the `herdr` CLI over the current session's socket.
+No Herdr plugin is required.
+
+| | Herdr App | Herdr TUI |
+|---|---|---|
+| Detected by | `HC_TERMINAL_ID` | `HERDR_ENV=1` |
+| Commands used | `hc` to list terminals, `herdr-app do` to open panes, tabs and spaces | `herdr` |
+| New pane | Opens beside the picker | Opens beside the picker, which keeps focus |
+| Naming | New tabs are named after the session, new spaces after the repo folder | Each session is a named Herdr agent (its title plus part of its ID) |
 
 ## Architecture
 
@@ -215,8 +219,8 @@ uses the `herdr` CLI over the current session's socket.
   fullConversation? }`
 - `scripts/lib.js` - aggregates every provider's `scan()`, handles search/sort/caching
 - `scripts/picker.js` - the interactive terminal UI
-- `scripts/herdr.js` - Herdr integration (open, switch to, and locate sessions via the
-  `herdr` CLI)
+- `scripts/herdr.js` - Herdr integration for the App and the TUI (open, switch to, and locate sessions via
+  `hc` and `herdr-app`, or the `herdr` CLI)
 
 Adding support for another CLI means writing one new file in `scripts/providers/` -
 the picker itself doesn't need to change.

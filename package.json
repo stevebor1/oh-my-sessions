@@ -1,6 +1,6 @@
 {
   "name": "oh-my-sessions",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Terminal session finder/resumer for Claude Code, Grok Build, and OpenCode",
   "bin": {
     "oh-my-sessions": "scripts/picker.js"

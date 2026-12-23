@@ -30,17 +30,23 @@ If this is useful to you, consider [buying me a coffee](https://www.buymeacoffee
 
 ## Setup
 
-### Option A: npm (recommended)
+### Option A: npm from GitHub (recommended)
+
+oh-my-sessions isn't published to the npm registry yet, so install it straight from
+GitHub:
 
 ```powershell
-npm install -g oh-my-sessions
+npm install -g github:stevebor1/oh-my-sessions
 ```
 
 This puts an `oh-my-sessions` command directly on `PATH` - no `$PROFILE` editing
-needed. Open a new terminal and run `oh-my-sessions`.
+needed. Open a new terminal and run `oh-my-sessions`. To update later, run the same
+command again.
 
-(Prefer a shorter name? Add a one-line alias to `$PROFILE`:
-`function sessions { oh-my-sessions @args }`.)
+(Prefer a shorter name? Add the `sessions` function from Option B, step 3, to
+`$PROFILE`, with the `node "...\picker.js" @args` line replaced by
+`oh-my-sessions @args`. It also lets "Resume in this terminal" hand the console over
+cleanly.)
 
 ### Option B: from source
 

@@ -29,11 +29,18 @@ async function scan() {
 // providers/shared.js). Sets, on every record:
 //   parent     - the lead session's record, when it was found
 //   workers    - records this session started, newest first
-//   collapsed  - hidden from the list unless workers are shown: a worker whose lead
-//                is in the list (reachable from it), or a dev-team role session.
-//                A brief worker whose lead can't be found stays visible.
+//   collapsed  - hidden from the default list: every worker, whether or not its
+//                lead was found. Search still finds it, and Ctrl+G lists it.
 function linkRecords(records) {
   const byId = new Map(records.map((r) => [String(r.sessionId).toLowerCase(), r]));
+  // Numbered scratchpad -> the session that wrote to it most (its owner).
+  const scratchpadOwner = new Map();
+  for (const r of records) {
+    for (const [key, count] of Object.entries(r.scratchpadWrites || {})) {
+      const best = scratchpadOwner.get(key);
+      if (!best || count > best.count) scratchpadOwner.set(key, { record: r, count });
+    }
+  }
   for (const r of records) {
     r.parent = null;
     r.workers = [];
@@ -41,12 +48,16 @@ function linkRecords(records) {
   }
   for (const r of records) {
     if (!r.link) continue;
-    const parent = r.link.parentId ? byId.get(r.link.parentId) : null;
+    let parent = r.link.parentId ? byId.get(r.link.parentId) : null;
+    if (!parent && r.link.scratchpadKey) {
+      const owner = scratchpadOwner.get(r.link.scratchpadKey);
+      parent = owner ? owner.record : null;
+    }
     if (parent && parent !== r) {
       r.parent = parent;
       parent.workers.push(r);
     }
-    r.collapsed = Boolean(r.parent || r.link.role);
+    r.collapsed = true;
   }
   for (const r of records) {
     if (r.workers.length > 1) r.workers.sort((a, b) => b.mtimeMs - a.mtimeMs);

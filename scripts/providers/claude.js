@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
-const { extractText, collapse, trimForDisplay, summarizeUserTexts } = require('./shared');
+const { extractText, collapse, trimForDisplay, summarizeUserTexts, scratchpadKeyOf } = require('./shared');
 
 const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 const EXCERPT_LEN = 220;
@@ -36,6 +36,9 @@ async function parseSession(filePath) {
     recentUserTexts: [],
     allUserText: '',
     messageCount: 0,
+    // Numbered scratchpads (<temp>\claude\s\<number>) this session wrote files to,
+    // with a count of writes. Identifies the lead of a worker whose brief is there.
+    scratchpadWrites: {},
   };
   const userTexts = [];
 
@@ -66,6 +69,14 @@ async function parseSession(filePath) {
 
     if (!d.isMeta && (d.type === 'user' || d.type === 'assistant')) {
       record.messageCount++;
+    }
+
+    if (d.type === 'assistant' && !d.isSidechain && d.message && Array.isArray(d.message.content)) {
+      for (const block of d.message.content) {
+        if (!block || block.type !== 'tool_use' || !block.input) continue;
+        const key = scratchpadKeyOf(block.input.file_path || block.input.notebook_path);
+        if (key) record.scratchpadWrites[key] = (record.scratchpadWrites[key] || 0) + 1;
+      }
     }
 
     const text = extractUserMessageText(d);
@@ -152,6 +163,7 @@ async function scan(cache, nextCache) {
         // Where the transcript really is. Don't rebuild it from cwd: cwd can point at
         // the main repo for a session that started in a since-removed worktree.
         transcriptPath: filePath,
+        scratchpadWrites: parsed.scratchpadWrites || {},
         messageCount: parsed.messageCount,
         mtimeMs: stat.mtimeMs,
         pathExists,
@@ -257,9 +269,12 @@ function scratchpadDirs(record) {
   } catch {
     return [];
   }
-  return parents
-    .map((e) => path.join(root, e.name, record.sessionId, 'scratchpad'))
-    .filter((dir) => fs.existsSync(dir));
+  const dirs = parents.map((e) => path.join(root, e.name, record.sessionId, 'scratchpad'));
+  // Newest layout: <temp>/claude/s/<number>/scratchpad, known from the session's writes.
+  for (const key of Object.keys(record.scratchpadWrites || {})) {
+    dirs.push(path.join(root, 's', key, 'scratchpad'));
+  }
+  return dirs.filter((dir) => fs.existsSync(dir));
 }
 
 function listScratchpad(record) {

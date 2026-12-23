@@ -5,7 +5,7 @@ const path = require('path');
 
 const CACHE_DIR = path.join(__dirname, '..', '..', '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'index.json');
-const CACHE_VERSION = 8;
+const CACHE_VERSION = 9;
 const MAX_USER_TEXT_LEN = 8000;
 // Upper bound on how many trailing messages a record keeps for the fast-search "recent
 // history" window - the picker's adjustable depth is clamped to this. Bounds cache size
@@ -105,6 +105,12 @@ const LEAD_TAG_RE = new RegExp(`\\[lead-session:\\s*(${UUID})\\s*\\]`, 'i');
 // Claude Code scratchpads are per session: ...\claude\<hash>\<session id>\scratchpad\.
 // A brief file written there names the session that wrote it.
 const BRIEF_PATH_RE = new RegExp(`[\\\\/]claude[\\\\/][^\\\\/\\s]+[\\\\/](${UUID})[\\\\/]scratchpad[\\\\/][^\\s"'\`]*brief[^\\s"'\`]*\\.md`, 'i');
+// Newer Claude Code versions use ...\claude\s\<number>\scratchpad\, with no session
+// ID. The lead is then found by which session wrote files there (see
+// SCRATCHPAD_WRITE_RE and linkRecords in lib.js).
+const BRIEF_SCRATCH_RE = /[\\/]claude[\\/]s[\\/](\d+)[\\/]scratchpad[\\/][^\s"'`]*brief[^\s"'`]*\.md/i;
+// A file path in a session's own Write/Edit calls that lies in a numbered scratchpad.
+const SCRATCHPAD_WRITE_RE = /[\\/]claude[\\/]s[\\/](\d+)[\\/]scratchpad[\\/]/i;
 // dev-team Herdr role brief: <git-dir>/dev-gate/roles/<role>.md, where the git dir is
 // <repo>/.git, or <repo>/.git/worktrees/<name> when the gate runs in a worktree.
 const ROLE_RE = /[\\/]\.git(?:[\\/]worktrees[\\/][^\\/\s]+)?[\\/]dev-gate[\\/]roles[\\/]([a-z][a-z0-9_-]*)\.md/i;
@@ -116,13 +122,21 @@ function detectSessionLink(text) {
   const tag = text.match(LEAD_TAG_RE);
   const briefPath = text.match(BRIEF_PATH_RE);
   const role = text.match(ROLE_RE);
+  const scratch = !tag && !briefPath ? text.match(BRIEF_SCRATCH_RE) : null;
   const parentId = (tag && tag[1]) || (briefPath && briefPath[1]) || null;
-  if (!parentId && !role && !LOOSE_BRIEF_RE.test(text)) return null;
+  if (!parentId && !scratch && !role && !LOOSE_BRIEF_RE.test(text)) return null;
   return {
     parentId: parentId ? parentId.toLowerCase() : null,
+    scratchpadKey: scratch ? scratch[1] : null,
     role: role ? role[1].toLowerCase() : null,
-    via: tag ? 'tag' : briefPath ? 'brief' : role ? 'role' : 'brief-unknown',
+    via: tag ? 'tag' : briefPath || scratch ? 'brief' : role ? 'role' : 'brief-unknown',
   };
+}
+
+// Numbered scratchpad a file path lies in, or null.
+function scratchpadKeyOf(filePath) {
+  const m = typeof filePath === 'string' ? filePath.match(SCRATCHPAD_WRITE_RE) : null;
+  return m ? m[1] : null;
 }
 
 module.exports = {
@@ -135,5 +149,6 @@ module.exports = {
   appendUserText,
   summarizeUserTexts,
   detectSessionLink,
+  scratchpadKeyOf,
   MAX_RECENT_MESSAGES,
 };

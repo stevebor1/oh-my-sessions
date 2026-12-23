@@ -4,6 +4,10 @@ A terminal session finder/resumer for AI coding CLIs. Scans each tool's local se
 storage, lets you fuzzy-search across every prompt in every session (not just the
 title or first message), and resumes directly from an interactive picker.
 
+![oh-my-sessions: browsing, folding worker sessions, searching, and opening a session](docs/demo.svg)
+
+<sub>All sessions in these images are made-up demo data.</sub>
+
 If this is useful to you, consider [buying me a coffee](https://www.buymeacoffee.com/stevebor1).
 
 ## Providers
@@ -113,6 +117,9 @@ needed. Open a new terminal and run `oh-my-sessions`.
   "fast" mode considers
 - On the confirm screen: resume in this terminal, open in a new terminal, view the full
   conversation, or browse the session's scratchpad (`.md`/`.txt` files only)
+
+  ![Session screen with its scratchpad files, resume options and workers](docs/screens/session.svg)
+
 - Inside the full conversation view: `↑`/`↓` scroll one turn, `PageUp`/`PageDown` jump
   five, type to search within the conversation (hides non-matching turns and highlights
   the match in each one shown), `Esc`/`←` back out. A single turn too long for one
@@ -124,11 +131,15 @@ needed. Open a new terminal and run `oh-my-sessions`.
 ### Worker sessions
 
 A worker session is one started by another session (the lead), for example a brief
-handoff or a dev-team role pane. Workers are folded under their lead: the lead's row
-shows `[+N]`, and `Ctrl+G` lists every worker as its own row.
+handoff or a dev-team role pane. Workers are hidden from the default list, including
+ones whose lead can't be found. A lead's row shows `[+N]`, and `Ctrl+G` lists every
+worker as its own row.
 
 - **Search still finds workers.** A matching worker is listed indented (`↳`) directly
   under its lead, and the lead is listed even if only the worker matched.
+
+  ![Searching for "review" finds a folded worker and lists it under its lead](docs/screens/search.svg)
+
 - **Worker screen:** shows who started it, with `[7] Go to lead session` and
   `[3] View full conversation` first. Resume options are still there, below.
 - **Lead screen:** lists the workers it started (newest first); select one to open it.
@@ -140,10 +151,11 @@ A session counts as a worker when its first message contains one of these:
 |---|---|---|
 | Lead tag | `[lead-session: 15f63a5c-b08d-43fd-b5dd-47e74214adea]` | Yes |
 | Brief in a Claude Code scratchpad | `...\Temp\claude\<hash>\<lead session id>\scratchpad\brief-x.md` | Yes |
+| Brief in a numbered scratchpad (newer Claude Code) | `...\Temp\claude\s\798902982666\scratchpad\brief-x.md` | Yes, to the session that wrote files there |
 | dev-team role file | `<repo>/.git/dev-gate/roles/reviewer.md` | No, unless tagged |
 | Any other `*brief*.md` | `docs/brief-ag-5366.md` | No |
 
-A worker whose lead can't be found stays visible in the list. Claude Code records
+A worker whose lead can't be found is still listed by search and `Ctrl+G`. Claude Code records
 prompts sent from another session (for example through Herdr) exactly like typed ones,
 so the first message is the only signal. To link reliably, have the lead add the tag
 to every prompt it sends to a worker, including after a `/clear`, which starts a new
@@ -165,6 +177,8 @@ Recognized layouts, in order:
 | `.claude\worktrees\<name>` (`claude --worktree`) | `C:\source\fons\.claude\worktrees\x` | `C:\source\fons` |
 | `<repo>-<TICKET>` sibling | `C:\source\fons-FONS-122` | `C:\source\fons` |
 | Worker of a lead session | any | the lead's folder |
+
+![A session from a removed worktree, with resume options in the main repo](docs/screens/worktree.svg)
 
 A session resumed from the main repo is no longer shown as orphaned. `⚠` is left for
 sessions whose folder is gone with no known repo, such as a repo that was moved.
@@ -200,6 +214,13 @@ uses the `herdr` CLI over the current session's socket.
 
 Adding support for another CLI means writing one new file in `scripts/providers/` -
 the picker itself doesn't need to change.
+
+### README images
+
+The images in `docs/` are drawn by the real picker running on made-up sessions. After
+a UI change, rebuild them on Windows with `node docs/demo/build.js`. It writes the demo
+data to a temporary folder, plays a scripted set of key presses
+(`docs/demo/harness.js`), and renders each screen to SVG.
 
 ## Caveats
 

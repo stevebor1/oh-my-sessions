@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1028" height="649" viewBox="0 0 1028 649" role="img" aria-label="oh-my-sessions terminal demo">
+<style>text{font-family:'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace;font-size:14px;white-space:pre}</style>
+<rect width="1028" height="649" rx="10" fill="#16181d"/>
+<circle cx="22" cy="18" r="6" fill="#ff5f57"/><circle cx="42" cy="18" r="6" fill="#febc2e"/><circle cx="62" cy="18" r="6" fill="#28c840"/>
+<text x="514" y="23" text-anchor="middle" fill="#8b919c" style="font-size:13px">sessions</text>
+<g fill="#d4d7dd">
+<text x="18.0" y="58.3">Sessions — type to filter, ↑/↓ move, → filter by path/select, ← back, Enter select, Tab sort:recency, Esc/Ctrl+C quit</text><text x="18.0" y="77.3">Ctrl+F search:fast:last3 (Ctrl+↑/↓ adjust depth), Ctrl+G workers:folded</text><text x="18.0" y="96.3" fill="rgb(204,120,92)">✻</text><text x="26.4" y="96.3"> Claude Code   </text><text x="152.4" y="96.3" fill="rgb(235,235,235)">◈</text><text x="160.8" y="96.3"> Grok Build</text><text x="18.0" y="115.3">&gt; review█</text><rect x="18.0" y="139" width="109.2" height="19" fill="#d4d7dd"/><text x="18.0" y="153.3" fill="#16181d">36m ago      </text><rect x="127.2" y="139" width="8.4" height="19" fill="rgb(204,120,92)"/><text x="127.2" y="153.3" fill="#16181d">✻</text><rect x="135.6" y="139" width="781.2" height="19" fill="#d4d7dd"/><text x="135.6" y="153.3" fill="#16181d"> [+2] SHOP-142 tax calculation at checkout                       C:\Users\dev\code\storefront</text><text x="18.0" y="172.3">24m ago      </text><text x="127.2" y="172.3" fill="rgb(204,120,92)">✻</text><text x="135.6" y="172.3">   ↳ SHOP-142 review brief                                       C:\Users\dev\code\storefront</text><text x="18.0" y="210.3">2 session(s) matched</text>
+</g>
+</svg>
